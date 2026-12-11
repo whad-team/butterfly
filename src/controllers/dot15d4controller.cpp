@@ -1,5 +1,6 @@
 #include "dot15d4controller.h"
 #include "../core.h"
+#include "mbedtls/ccm.h"
 
 static uint8_t SYMBOL_TO_CHIP_MAPPING[16][4] = {
 	{0x60, 0x77,0xae, 0x6c},
@@ -564,6 +565,26 @@ bool Dot15d4Controller::handleTSCHSynchronisation(Dot15d4Packet* pkt, uint32_t t
 	return true;
 }
 		
+
+// WirelessHART ACK MIC: authenticate the DLPDU, no encryption, 4-byte MIC.
+int ccm_star_mic(const uint8_t key[16], const uint8_t nonce[13], const uint8_t *ack, size_t ack_len, uint8_t mic_out[4]){
+    mbedtls_ccm_context ctx;
+    mbedtls_ccm_init(&ctx);
+
+    int ret = mbedtls_ccm_setkey(&ctx, MBEDTLS_CIPHER_ID_AES, key, 128);
+    if (ret == 0) {
+        ret = mbedtls_ccm_star_encrypt_and_tag(
+                &ctx,
+                0,
+                nonce, 13, 
+                ack, ack_len, 
+                NULL, NULL,
+                mic_out, 4);
+    }
+    mbedtls_ccm_free(&ctx);
+    return ret;
+}
+int i = 8;
 void Dot15d4Controller::onReceive(uint32_t timestamp, uint8_t size, uint8_t *buffer, CrcValue crcValue, uint8_t rssi) {
 	Dot15d4Packet* pkt = NULL;
 
@@ -586,17 +607,131 @@ void Dot15d4Controller::onReceive(uint32_t timestamp, uint8_t size, uint8_t *buf
 	if (pkt != NULL) {
 		this->addPacket(pkt);
 
-		if (pkt->extractAcknowledgmentRequest() && this->autoAcknowledgement) {
+		if (this->autoAcknowledgement) {
 			Dot15d4AddressMode mode = pkt->extractDestinationAddressMode();
 			if (
 					(mode == ADDR_SHORT && pkt->extractShortDestinationAddress() != 0xFFFF && pkt->extractShortDestinationAddress() == this->shortAddress) ||
 					(mode == ADDR_EXTENDED && pkt->extractExtendedDestinationAddress() == this->extendedAddress)
 				) {
+				
+				uint8_t useNwkKey = pkt->extractWiHARTDLspecifier() & 0x8;
+				const uint8_t* key = (network.isNetworkKeySet && useNwkKey) ? network.getNetworkKey() : tsch::WELL_KNOWN_KEY;
+				if (this->getNetwork()->getPanId() != 0 && pkt->isWiHARTData() ){
+					/*WirelessHART*/
+					uint8_t nonce[13];
+					uint64_t asn = this->getNetwork()->getAsn();
+					nonce[0] = (asn>>32) & 0xff;
+					nonce[1] = (asn>>24) & 0xff;
+					nonce[2] = (asn>>16) & 0xff;
+					nonce[3] = (asn>>8) & 0xff;
+					nonce[4] = asn & 0xff;
 
+					int16_t time_adj = timestamp - this->getNetwork()->getStartOfSlotTimestamp() - TsTxOffset - 1400;
+					if (mode == ADDR_SHORT && pkt->extractShortDestinationAddress() == this->shortAddress){
+						
+						nonce[5] = 0;
+						nonce[6] = 0;
+						nonce[7] = 0;
+						nonce[8] = 0;
+						nonce[9] = 0;
+						nonce[10] = 0;
+						nonce[11] = this->shortAddress >>8 & 0xff;
+						nonce[12] = this->shortAddress & 0xff;
+
+						uint8_t ack[20];
+						ack[0] = 19;                         // PHY length = 17 + 2 FCS
+						ack[1] = 0x41;  
+						ack[2] = 0x88;      
+						ack[3] = pkt->extractSequenceNumber();          
+						ack[4] =  this->getNetwork()->getPanId() & 0xff;   
+						ack[5] = (this->getNetwork()->getPanId() >> 8) & 0xff;
+						ack[6] = pkt->extractShortSourceAddress() & 0xff;     
+						ack[7] = (pkt->extractShortSourceAddress() >> 8) & 0xff;
+						ack[8] =  this->shortAddress & 0xff;     
+						ack[9] = (this->shortAddress >> 8) & 0xff;
+						ack[10] = 0x20 | useNwkKey;     // 2 bit reserved set to 0 | 2 bit priority (3=command; 2=processData; 1=Normal; 0 alarm) | 1 bit = use network key(useNwkKey) | 3 bit packet type (7=Data; 2=KeepAlive; 1=adv; 0 = ack)                  
+						ack[11] = 0x00;                      // response code = success
+						ack[12] = (time_adj >> 8) & 0xff;  ack[13] = time_adj & 0xff ;     // time adjustment
+
+						ccm_star_mic(key, nonce, &ack[1], 13, &ack[14]);   
+
+						memset(this->txTmpBuffer, 0, MAX_DOT15D4_SIZE);
+						memcpy(this->txTmpBuffer, ack, 18);          // 1 length + 17 payload
+						this->txTmpBufferSize = 18;
+
+						if (this->sendTimer == NULL) {
+							this->sendTimer = TimerModule::instance->getTimer();
+						} else {
+							this->sendTimer->stop(); this->sendTimer->release();
+							this->sendTimer = TimerModule::instance->getTimer();
+						}
+						this->sendTimer->setMode(SINGLE_SHOT);
+						this->sendTimer->setCallback((ControllerCallback)&Dot15d4Controller::sendNow, this);
+						this->sendTimer->update(50*i);         /// tested i = 8 + ((i - 8 + 1) % 13); with updte i*50 and optimum first is 10 -> 500 us
+						this->sendTimer->start();
+					}
+					else {if (mode == ADDR_EXTENDED && pkt->extractExtendedDestinationAddress() == this->extendedAddress){
+						
+						nonce[5]  = this->extendedAddress >> 56 & 0xff;
+						nonce[6]  = this->extendedAddress >> 48 & 0xff;
+						nonce[7]  = this->extendedAddress >> 40 & 0xff;
+						nonce[8]  = this->extendedAddress >> 32 & 0xff;
+						nonce[9]  = this->extendedAddress >> 24 & 0xff;
+						nonce[10] = this->extendedAddress >> 16 & 0xff;
+						nonce[11] = this->extendedAddress >> 8 & 0xff;
+						nonce[12] = this->extendedAddress & 0xff;
+
+						uint8_t ack[26];
+						ack[0] = 25;                         // PHY length = 23 + 2 FCS
+						ack[1] = 0x41;  
+						ack[2] = 0xe8;      
+						ack[3] = pkt->extractSequenceNumber();          
+						ack[4] =  this->getNetwork()->getPanId() & 0xff;   
+						ack[5] = (this->getNetwork()->getPanId() >> 8) & 0xff;
+						ack[6] = pkt->extractShortSourceAddress() & 0xff;     
+						ack[7] = (pkt->extractShortSourceAddress() >> 8) & 0xff;
+						ack[8]  = this->extendedAddress & 0xff;
+						ack[9]  = this->extendedAddress >> 8 & 0xff;
+						ack[10] = this->extendedAddress >> 16 & 0xff;
+						ack[11] = this->extendedAddress >> 24 & 0xff;
+						ack[12] = this->extendedAddress >> 32 & 0xff;
+						ack[13] = this->extendedAddress >> 40 & 0xff;
+						ack[14] = this->extendedAddress >> 48 & 0xff;
+						ack[15] = this->extendedAddress >> 56 & 0xff;
+
+						ack[16] = 0x20 | useNwkKey;                       // 2 bit reserved set to 0 | 2 bit priority (3=command; 2=processData; 1=Normal; 0 alarm) | 1 bit = use network key | 3 bit packet type (7=Data; 2=KeepAlive; 1=adv; 0 = ack)                  
+						ack[17] = 0x00;                      // response code = success
+						ack[18] = (time_adj >> 8) & 0xff;  ack[19] = time_adj & 0xff;     // time adjustment
+
+						ccm_star_mic(key, nonce, &ack[1], 19, &ack[20]);   
+
+						memset(this->txTmpBuffer, 0, MAX_DOT15D4_SIZE);
+						memcpy(this->txTmpBuffer, ack, 24);          // 1 length + 24 payload
+						this->txTmpBufferSize = 24;
+
+						if (this->sendTimer == NULL) {
+							this->sendTimer = TimerModule::instance->getTimer();
+						} else {
+							this->sendTimer->stop(); this->sendTimer->release();
+							this->sendTimer = TimerModule::instance->getTimer();
+						}
+						this->sendTimer->setMode(SINGLE_SHOT);
+						this->sendTimer->setCallback((ControllerCallback)&Dot15d4Controller::sendNow, this);
+						this->sendTimer->update(400);         /// tested i = 8 + ((i - 8 + 1) % 13); with updte i*50 and optimum first is 10 -> 500 us
+						this->sendTimer->start();
+					}}
+					
+					i = 8 + ((i - 8 + 1) % 13);
+				}
+				
+
+				else{ if (pkt->extractAcknowledgmentRequest()) {
 					nrf_delay_us(5*(4*1000/250));
 					uint8_t ack_packet[4] = {5, 0x02, 0x00, pkt->extractSequenceNumber()};
 					this->radio->send(ack_packet,4,Dot15d4Controller::channelToFrequency(this->channel), 0x00);
 					nrf_delay_us((4+6)*8*1000/250);
+				}	
+				}
 
 			}
 		}

@@ -755,7 +755,7 @@ uint64_t Dot15d4Packet::extractASN(){
 	return (uint64_t) 0; //not an adv	
 }
 
-uint8_t Dot15d4Packet::extractWiHARTPacketType(){
+uint8_t Dot15d4Packet::extractWiHARTDLspecifier(){
 	size_t DLspecifier = 10;
 	if(this->extractSourceAddressMode() == ADDR_EXTENDED){
 		DLspecifier += 6; 
@@ -770,7 +770,7 @@ uint8_t Dot15d4Packet::extractWiHARTPacketType(){
 }
 
 bool Dot15d4Packet::isWiHARTAcknowledgement(){
-	return (extractWiHARTPacketType() & 0x07 )==0x00;
+	return (extractWiHARTDLspecifier() & 0x07 )==0x00;
 }
 
 int16_t Dot15d4Packet::extractTimeAdjustment() {
@@ -788,19 +788,19 @@ int16_t Dot15d4Packet::extractTimeAdjustment() {
 }
 
 bool Dot15d4Packet::isWiHARTAdvertisement(){
-	return (extractWiHARTPacketType() & 0x07 )==0x01;
+	return (extractWiHARTDLspecifier() & 0x07 )==0x01;
 }
 
 bool Dot15d4Packet::isWiHARTKeepAlive(){
-	return (extractWiHARTPacketType() & 0x07 )==0x02;
+	return (extractWiHARTDLspecifier() & 0x07 )==0x02;
 }
 
 bool Dot15d4Packet::isWiHARTDisconnect(){
-	return (extractWiHARTPacketType() & 0x07 )==0x03;
+	return (extractWiHARTDLspecifier() & 0x07 )==0x03;
 }
 
 bool Dot15d4Packet::isWiHARTData(){
-	return (extractWiHARTPacketType() & 0x07 )==0x07;
+	return (extractWiHARTDLspecifier() & 0x07 )==0x07;
 }
 
 uint16_t Dot15d4Packet::extractChannelMap(){
