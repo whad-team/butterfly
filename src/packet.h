@@ -160,7 +160,7 @@ class Dot15d4Packet : public Packet {
 		uint64_t extractASN();
 		uint16_t extractChannelMap();
 		uint16_t extractPanId();
-		uint8_t extractWiHARTPacketType();
+		uint8_t extractWiHARTDLspecifier();
 		int16_t extractTimeAdjustment();
 
 		bool isWiHARTAcknowledgement();

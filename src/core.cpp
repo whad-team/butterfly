@@ -622,7 +622,7 @@ void Core::processDot15d4InputMessage(whad::dot15d4::Dot15d4Msg dot15d4Msg) {
             if (channel >= 11 && channel <= 26) {
                 this->dot15d4Controller->setChannel(channel);
                 this->dot15d4Controller->enterReceptionMode();
-                this->dot15d4Controller->setAutoAcknowledgement(false);
+                this->dot15d4Controller->setAutoAcknowledgement(true);
                 response = new whad::generic::Success();
             }
             else {
@@ -950,6 +950,16 @@ void Core::processDot15d4InputMessage(whad::dot15d4::Dot15d4Msg dot15d4Msg) {
             }
         }
         break;
+
+        case whad::dot15d4::NetworkKeyMsg:
+        {
+            whad::dot15d4::NetworkKey query(dot15d4Msg);
+            this->dot15d4Controller->getNetwork()->setNetworkKey(query.getKey());
+            
+
+        }
+        break; 
+
         default:
             response = new whad::generic::Error();
             break;
