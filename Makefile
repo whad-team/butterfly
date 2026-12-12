@@ -226,6 +226,12 @@ SRC_FILES += \
 	$(SDK_ROOT)/components/libraries/cli/uart/nrf_cli_uart.c \
 	$(SDK_ROOT)/external/fprintf/nrf_fprintf.c \
 	$(SDK_ROOT)/external/fprintf/nrf_fprintf_format.c \
+	$(SDK_ROOT)/external/mbedtls/library/ccm.c \
+    $(SDK_ROOT)/external/mbedtls/library/aes.c \
+    $(SDK_ROOT)/external/mbedtls/library/cipher.c \
+    $(SDK_ROOT)/external/mbedtls/library/cipher_wrap.c \
+    $(SDK_ROOT)/external/mbedtls/library/platform.c \
+    $(SDK_ROOT)/external/mbedtls/library/platform_util.c\
 	$(SDK_ROOT)/components/libraries/memobj/nrf_memobj.c \
 	$(SDK_ROOT)/components/libraries/pwr_mgmt/nrf_pwr_mgmt.c \
 	$(SDK_ROOT)/components/libraries/queue/nrf_queue.c \
@@ -295,6 +301,7 @@ SRC_FILES += $(WHAD_SRC)
 # Include folders common to all targets
 INC_FOLDERS += \
 	$(SDK_ROOT)/components \
+	$(PROJ_DIR)/controllers \
 	$(SDK_ROOT)/components/libraries/cli \
 	$(SDK_ROOT)/modules/nrfx/mdk \
 	$(SDK_ROOT)/components/libraries/scheduler \
@@ -336,6 +343,7 @@ INC_FOLDERS += \
 	$(SDK_ROOT)/external/fnmatch \
 	$(SDK_ROOT)/integration/nrfx \
 	$(SDK_ROOT)/external/utf_converter \
+	$(SDK_ROOT)/external/mbedtls/include\
 	$(SDK_ROOT)/modules/nrfx/drivers/include \
 	$(SDK_ROOT)/modules/nrfx/hal \
 	$(SDK_ROOT)/external/fprintf \
@@ -378,6 +386,7 @@ LDFLAGS += --specs=nano.specs
 
 nrf52840_xxaa: CFLAGS += -D__HEAP_SIZE=8192
 nrf52840_xxaa: CFLAGS += -D__STACK_SIZE=8192
+nrf52840_xxaa: CFLAGS += -DMBEDTLS_CONFIG_FILE='"mbedtls_config_dot15d4.h"'
 nrf52840_xxaa: ASMFLAGS += -D__HEAP_SIZE=8192
 nrf52840_xxaa: ASMFLAGS += -D__STACK_SIZE=8192
 
