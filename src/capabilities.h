@@ -55,7 +55,8 @@ const whad_domain_desc_t CAPABILITIES[] = {
       CMD(dot15d4_Dot15d4Command_UpdateSuperframe) |
       CMD(dot15d4_Dot15d4Command_DeleteSuperframe) |
       CMD(dot15d4_Dot15d4Command_SetChannelMap) |
-      CMD(dot15d4_Dot15d4Command_SendInSlot)
+      CMD(dot15d4_Dot15d4Command_SendInSlot) |
+      CMD(dot15d4_Dot15d4Command_SetNetworkKey)
       )
   },
   {
