@@ -201,24 +201,13 @@ typedef struct AdvertisingData {
 	bool connectable;
 } AdvertisingData;
 
-typedef struct __attribute__((packed)) {
-    uint8_t key[16];
-    uint8_t pktctr[8];
-    uint8_t direction;
-    uint8_t iv[8];
-} EncryptionData;
-
-
-
-
-/*typedef struct EncryptionData {
+typedef struct EncryptionData {
 	uint8_t key[16];
 	uint32_t counter;
-	uint8_t padding;
 	uint32_t direction;
 	uint8_t iv[8];
 } EncryptionData;
-*/
+
 
 class BLEController : public Controller {
 	protected:
@@ -240,7 +229,6 @@ class BLEController : public Controller {
 		bool follow; // follow mode indicator
 
 		bool activeScanning;
-		uint32_t scanningInterval;
 
 		// Channels related attributes
 		int channel;
@@ -319,11 +307,14 @@ class BLEController : public Controller {
 		AdvertisingData advertisingData;
 		EncryptionData encryptionData;
 
-        /* Active scan */
-        bool scanReqSent; 
+        /* Advertising PDU. */
+        uint8_t *adv_ind;
+        size_t adv_ind_size;
 
 	public:
 		static int channelToFrequency(int channel);
+
+		whad::ble::Phy getPhy();
 
 		BLEController(Radio *radio);
 		void start();
@@ -343,9 +334,6 @@ class BLEController : public Controller {
 		bool whitelistAdvAddress(bool enable, uint8_t a, uint8_t b, uint8_t c,uint8_t d, uint8_t e, uint8_t f);
 		bool whitelistInitAddress(bool enable, uint8_t a, uint8_t b, uint8_t c,uint8_t d, uint8_t e, uint8_t f);
 		bool whitelistConnection(bool enable,uint8_t a, uint8_t b, uint8_t c,uint8_t d, uint8_t e, uint8_t f,uint8_t ap, uint8_t bp, uint8_t cp,uint8_t dp, uint8_t ep, uint8_t fp);
-
-
-		void setScanningInterval(uint32_t interval);
 
 		void sendInjectionReport(bool status, uint32_t injectionCount);
 		void sendAdvIntervalReport(uint32_t interval);
@@ -393,7 +381,6 @@ class BLEController : public Controller {
 		int getChannel();
 		void setChannel(int channel);
 		int nextChannel();
-        whad::ble::Phy getPhy();
 
 		void updateHopInterval(uint16_t hopInterval);
 		void updateHopIncrement(uint8_t hopIncrement);
@@ -524,8 +511,5 @@ class BLEController : public Controller {
 		void onMatch(uint8_t *buffer, size_t size);
 		void onJam(uint32_t timestamp);
 		void onEnergyDetection(uint32_t timestamp, uint8_t value);
-        void onSent(uint32_t timestamp);
-
-        void scanReqFailed();
 };
 #endif
