@@ -14,7 +14,7 @@ ifeq ($(SERIAL_PORT),)
 endif
 
 
-SUPPORTED_PLATFORMS = BOARD_PCA10059 BOARD_MDK_DONGLE BOARD_MDK_CONNECTKIT
+SUPPORTED_PLATFORMS = BOARD_PCA10059 BOARD_MDK_DONGLE BOARD_MDK_CONNECTKIT BOARD_CLUE
 
 ifeq ($(filter $(PLATFORM), $(SUPPORTED_PLATFORMS)),)
     $(error "PLATFORM not in $(SUPPORTED_PLATFORMS)")
@@ -57,6 +57,9 @@ ifeq ($(PLATFORM),BOARD_PCA10059)
 
 	SRC_FILES += $(SDK_ROOT)/components/libraries/timer/app_timer2.c
 	SRC_FILES += $(SDK_ROOT)/components/libraries/timer/drv_rtc.c
+	SRC_FILES += $(SDK_ROOT)/components/libraries/usbd/class/nrf_dfu_trigger/app_usbd_nrf_dfu_trigger.c
+	SRC_FILES += $(SDK_ROOT)/components/libraries/bootloader/dfu/nrf_dfu_trigger_usb.c
+
 endif
 
 ifeq ($(DUALMODE), "MASTER")
@@ -151,6 +154,39 @@ ifeq ($(PLATFORM),BOARD_MDK_CONNECTKIT)
 	SRC_FILES += $(SDK_ROOT)/components/libraries/timer/app_timer.c
 endif
 
+ifeq ($(PLATFORM),BOARD_CLUE)
+    LINKER_FILE := config/clue/clue.ld
+    CONF_DIR := config/clue
+
+	CFLAGS += $(OPT)
+	CFLAGS += -DBOARD_CUSTOM
+	CFLAGS += -DBOARD_CLUE
+	CFLAGS += -DUSBD_POWER_DETECTION=false
+	CFLAGS += -DFLOAT_ABI_HARD
+	CFLAGS += -DNRF52840_XXAA
+	CFLAGS += -DSWI_DISABLE0
+	CFLAGS += -mcpu=cortex-m4
+	CFLAGS += -mthumb -mabi=aapcs
+	CFLAGS += -Wall -Werror -Wno-array-bounds
+	CFLAGS += -mfloat-abi=hard -mfpu=fpv4-sp-d16
+	CFLAGS += -ffunction-sections -fdata-sections -fno-strict-aliasing
+	CFLAGS += -fno-builtin -fshort-enums
+
+	CXXFLAGS += $(OPT)
+
+	ASMFLAGS += -g3
+	ASMFLAGS += -mcpu=cortex-m4
+	ASMFLAGS += -mthumb -mabi=aapcs
+	ASMFLAGS += -mfloat-abi=hard -mfpu=fpv4-sp-d16
+	ASMFLAGS += -DBOARD_CUSTOM
+	ASMFLAGS += -DBOARD_CLUE
+	ASMFLAGS += -DFLOAT_ABI_HARD
+	ASMFLAGS += -DNRF52840_XXAA
+	ASMFLAGS += -DSWI_DISABLE0
+
+	SRC_FILES += $(SDK_ROOT)/components/libraries/timer/app_timer.c
+endif
+
 
 PROJ_DIR := src
 WHAD_DIR := whad-lib
@@ -221,8 +257,6 @@ SRC_FILES += \
 	$(SDK_ROOT)/modules/nrfx/drivers/src/nrfx_spis.c \
 	$(SDK_ROOT)/components/libraries/bsp/bsp.c \
 	$(SDK_ROOT)/modules/nrfx/mdk/system_nrf52840.c \
-	$(SDK_ROOT)/components/libraries/usbd/class/nrf_dfu_trigger/app_usbd_nrf_dfu_trigger.c \
-	$(SDK_ROOT)/components/libraries/bootloader/dfu/nrf_dfu_trigger_usb.c \
 	$(PROJ_DIR)/led.cpp \
 	$(PROJ_DIR)/timer.cpp \
 	$(PROJ_DIR)/helpers.cpp \
@@ -369,16 +403,25 @@ ifeq ($(PLATFORM),BOARD_PCA10059)
 	cp $(OUTPUT_DIRECTORY)/nrf52840_xxaa.hex $(DIST_DIRECTORY)/butterfly.hex
 	$(NRFUTIL) pkg generate --hw-version 52 --sd-req 0x00 --debug-mode --application $(OUTPUT_DIRECTORY)/nrf52840_xxaa.hex $(DIST_DIRECTORY)/butterfly-fwupgrade.zip
 endif
+
 ifeq ($(PLATFORM),BOARD_MDK_DONGLE)
 	mkdir -p $(DIST_DIRECTORY)
 	cp $(OUTPUT_DIRECTORY)/nrf52840_xxaa.hex $(DIST_DIRECTORY)/butterfly-mdk.hex
 	python3 $(CONF_DIR)/uf2conv.py $(DIST_DIRECTORY)/butterfly-mdk.hex -c -f 0xADA52840 -o $(DIST_DIRECTORY)/butterfly-mdk-fwupgrade.uf2
 endif
+
 ifeq ($(PLATFORM),BOARD_MDK_CONNECTKIT)
 	mkdir -p $(DIST_DIRECTORY)
 	cp $(OUTPUT_DIRECTORY)/nrf52840_xxaa.hex $(DIST_DIRECTORY)/butterfly-mdk-connectkit.hex
 	python3 $(CONF_DIR)/uf2conv.py $(DIST_DIRECTORY)/butterfly-mdk-connectkit.hex -c -f 0xADA52840 -o $(DIST_DIRECTORY)/butterfly-mdk-connectkit-fwupgrade.uf2
 endif
+
+ifeq ($(PLATFORM),BOARD_CLUE)
+	mkdir -p $(DIST_DIRECTORY)
+	cp $(OUTPUT_DIRECTORY)/nrf52840_xxaa.hex $(DIST_DIRECTORY)/butterfly-clue.hex
+	python3 $(CONF_DIR)/uf2conv.py $(DIST_DIRECTORY)/butterfly-clue.hex -c -f 0x239a0029 -o $(DIST_DIRECTORY)/butterfly-clue-fwupgrade.uf2
+endif
+
 # Print all targets that can be built
 help:
 	@echo following targets are available:
