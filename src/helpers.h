@@ -46,5 +46,8 @@ uint16_t calculate_fcs_dot15d4(uint8_t data[], int size);
 bool check_fcs_dot15d4(uint8_t data[], int size);
 bool correct_size_dot15d4(uint8_t data[], int size);
 
+// WirelessHART ACK MIC: authenticate the DLPDU, no encryption, 4-byte MIC
+int ccm_star_mic(const uint8_t key[16], const uint8_t nonce[13], const uint8_t *ack, size_t ack_len, uint8_t mic_out[4]);
+
 unsigned short calculate_crc_mosart(uint8_t *ptr, int count);
 #endif

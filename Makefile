@@ -301,6 +301,7 @@ SRC_FILES += $(WHAD_SRC)
 # Include folders common to all targets
 INC_FOLDERS += \
 	$(SDK_ROOT)/components \
+	$(PROJ_DIR)/mbed \
 	$(PROJ_DIR)/controllers \
 	$(SDK_ROOT)/components/libraries/cli \
 	$(SDK_ROOT)/modules/nrfx/mdk \

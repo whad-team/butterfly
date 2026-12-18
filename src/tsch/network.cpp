@@ -15,7 +15,7 @@ namespace tsch {
     this->m_default_channel = 12;
     this->m_last_sync_asn = 0;
     this->m_last_sync_timestamp = 0;
-    this->isNetworkKeySet = false;
+    this->m_is_key_set = false;
     
 }
 
@@ -32,13 +32,17 @@ void Network::reset()
     this->m_default_channel = 12;
     this->m_last_sync_asn = 0;
     this->m_last_sync_timestamp = 0;
-    this->isNetworkKeySet = false;
+    this->m_is_key_set = false;
 
+}
+
+bool Network::isNetworkKeySet() {
+    return this->m_is_key_set;
 }
 
 void Network::setNetworkKey(uint8_t * key) {
     memcpy(this->m_nwk_key, key, 16);
-    this->isNetworkKeySet = true;
+    this->m_is_key_set = true;
 }
 
 uint8_t * Network::getNetworkKey() {

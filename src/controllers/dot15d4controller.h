@@ -111,6 +111,9 @@ class Dot15d4Controller : public Controller {
 		bool frequencyHop();
 		
 
+		void scheduleAckTransmission(uint32_t delay);
+		void handleAutoAcknowledgement(Dot15d4Packet* pkt, uint32_t timestamp);
+
     	// Reception callback
     	void onReceive(uint32_t timestamp, uint8_t size, uint8_t *buffer, CrcValue crcValue, uint8_t rssi);
 		void onJam(uint32_t timestamp);
