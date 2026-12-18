@@ -67,7 +67,6 @@ BLEController::BLEController(Radio *radio) : Controller(radio) {
 
 	this->remappingTable = NULL;
 
-	this->scanningInterval = 1250 * 0x10;
 	this->controllerState = IDLE;
 	this->advertisementsTransmitIndicator = true;
 	this->softwareFilterEnabled = false;
@@ -267,7 +266,6 @@ void BLEController::setAdvertisementsTransmitIndicator(bool advertisementsTransm
 int BLEController::getChannel() {
 	return this->channel;
 }
-
 void BLEController::setChannel(int channel) {
 	if (channel == 37 || channel == 38 || channel == 39) this->lastAdvertisingChannel = channel;
 	this->channel = channel;
@@ -524,6 +522,20 @@ void BLEController::prepareConnectionUpdate(uint16_t instant, uint8_t *channelMa
 	this->connectionUpdate.windowOffset = 0;
 	for (int i=0;i<5;i++) this->connectionUpdate.channelMap[i] = channelMap[i];
 
+}
+
+
+whad::ble::Phy BLEController::getPhy() {
+    switch (this->radio->getPhy()) {
+        case BLE_1MBITS:
+            return whad::ble::Phy::LE1Mbit;
+
+        case BLE_2MBITS:
+            return whad::ble::Phy::LE2Mbit;
+
+        default:
+            return whad::ble::Phy::Undefined;
+    }
 }
 
 void BLEController::clearPhyUpdate(void) {
@@ -861,10 +873,6 @@ bool BLEController::goToNextChannel() {
 	return false;
 }
 
-void BLEController::setScanningInterval(uint32_t interval) {
-	this->scanningInterval = interval;
-}
-
 void BLEController::start() {
 	if (this->controllerState == CONNECTION_INITIATION) return;
 
@@ -889,7 +897,6 @@ void BLEController::start() {
 
         /* Configure radio if active scanning is required. */
 		if (this->activeScanning) {
-            this->scanReqSent = false;
 			this->radio->enableAutoTXafterRX();
 			this->radio->setInterFrameSpacing(145);
 			this->radio->setFastRampUpTime(false);
@@ -900,7 +907,7 @@ void BLEController::start() {
 			this->scanningTimer = this->timerModule->getTimer();
 			this->scanningTimer->setMode(REPEATED);
 			this->scanningTimer->setCallback((ControllerCallback)&BLEController::goToNextChannel, this);
-			this->scanningTimer->update(1000000); /* 1s */
+			this->scanningTimer->update(500000);
 			this->scanningTimer->start();
 		}
 	}
@@ -1278,10 +1285,6 @@ void BLEController::sniffAccessAddresses() {
 }
 
 void BLEController::setAccessAddressDiscoveryConfiguration(uint8_t preamble) {
-  /* Disable the radio (and its IRQ) before touching its configuration fields,
-   * so an in-flight reception can't be interpreted with a half-old/half-new
-   * config. reload() below re-enables it once everything is set. */
-  this->radio->disable();
   uint8_t two_bytes_preamble[] = {preamble, 0xff};
   this->radio->setPreamble(two_bytes_preamble, 2);
   this->radio->setPrefixes(0xa8,0x1f,0x9f,0xaf, 0xa9,0x00,0xFF);
@@ -1310,8 +1313,6 @@ void BLEController::setAccessAddressDiscoveryConfiguration(uint8_t preamble) {
   this->radio->reload();
 }
 void BLEController::setReactiveJammerConfiguration(uint8_t *pattern, size_t size, int position) {
-	/* See setAccessAddressDiscoveryConfiguration() for why this comes first. */
-	this->radio->disable();
 	this->controllerState = REACTIVE_JAMMING;
 	memcpy(this->reactiveJammingPattern.pattern, pattern, size);
 	this->reactiveJammingPattern.size = size;
@@ -1346,8 +1347,6 @@ void BLEController::setReactiveJammerConfiguration(uint8_t *pattern, size_t size
 
 }
 void BLEController::setJammerConfiguration() {
-	/* See setAccessAddressDiscoveryConfiguration() for why this comes first. */
-	this->radio->disable();
 	this->controllerState = JAMMING_CONNECT_REQ;
 	uint8_t connectReq[4] = {dewhiten_byte_ble(0x05,0,this->channel),0x8e,0x89,0xbe};
 	this->radio->setPrefixes(dewhiten_byte_ble(0x45,0,this->channel), dewhiten_byte_ble(0x85,0,this->channel), dewhiten_byte_ble(0xc5,0,this->channel));
@@ -1373,8 +1372,6 @@ void BLEController::setJammerConfiguration() {
 }
 
 void BLEController::setCrcRecoveryConfiguration(uint32_t accessAddress) {
-	/* See setAccessAddressDiscoveryConfiguration() for why this comes first. */
-	this->radio->disable();
 	this->accessAddress = accessAddress;
 	uint8_t accessAddressPreamble[4] = {(uint8_t)((accessAddress & 0xFF000000) >> 24),
 						(uint8_t)((accessAddress & 0x00FF0000) >> 16),
@@ -1422,11 +1419,6 @@ bool BLEController::rawInject(uint8_t* pdu, size_t size, int channel, uint32_t a
 }
 
 void BLEController::setHardwareConfiguration(uint32_t accessAddress, uint32_t crcInit) {
-	/* See setAccessAddressDiscoveryConfiguration() for why this comes first:
-	 * this is called live (e.g. from disconnect()/initializeConnection())
-	 * while the radio may still be receiving, and every setter below mutates
-	 * shared Radio state the IRQ reads to interpret a completing packet. */
-	this->radio->disable();
 	this->accessAddress = accessAddress;
 	this->crcInit = crcInit;
 	uint8_t accessAddressPreamble[4] = {(uint8_t)((accessAddress & 0xFF000000) >> 24),
@@ -2316,8 +2308,8 @@ void BLEController::sendSlaveConnectedReport() {
     whad::NanoPbMsg *notification = new whad::ble::Connected(
         0,              /* Connection handle */
         responderAddr,  /* Responder BD address */
-        initiatorAddr,  /* Initiator BD address */
-        this->getPhy()  /* Current PHY settings */
+        initiatorAddr,   /* Initiator BD address */
+		this->getPhy()
     );
 
     /* Add notification to our message queue. */
@@ -2413,20 +2405,23 @@ void BLEController::connect(uint8_t *address, bool random,  uint32_t accessAddre
 	if (this->scanningTimer == NULL) {
 		this->scanningTimer = this->timerModule->getTimer();
 	}
-	
-    this->scanningTimer->setMode(REPEATED);
+	this->scanningTimer->setMode(REPEATED);
 	this->scanningTimer->setCallback((ControllerCallback)&BLEController::goToNextInitiationChannel, this);
 	this->scanningTimer->update(500000);
 	this->scanningTimer->start();
 
+	// Enter Connection Initiation mode
+	this->controllerState = CONNECTION_INITIATION;
+
 	// Configure encryption counter
-	ccm_set_packet_counter(&(this->encryptionData),  0);
+	this->encryptionData.counter = 0;
 
 	// Configure Hardware to monitor advertisements
 	this->setHardwareConfiguration(0x8e89bed6,0x555555);
 
+
 	this->radio->setFastRampUpTime(false);
-	this->radio->setInterFrameSpacing(150);
+	this->radio->setInterFrameSpacing(145);
 	this->radio->enableAutoTXafterRX();
 
 	// Build connection request
@@ -2452,8 +2447,6 @@ void BLEController::connect(uint8_t *address, bool random,  uint32_t accessAddre
 			this->connectionInitiationData.channelMap
 	);
 
-    /* Disable radio first. */
-    this->radio->disable();
 
 	/* Configure radio to monitor only advertisements from targeted device (hardware filter needed) */
 	this->setFilter(true, address[0], address[1], address[2], address[3], address[4], address[5], FilterMode::RxTx);
@@ -2461,21 +2454,11 @@ void BLEController::connect(uint8_t *address, bool random,  uint32_t accessAddre
 	/* Copy the connection request into radio's TX buffer. */
 	this->radio->updateTXBuffer(connection_request, connection_request_size);
 	free(connection_request);
+	// Configure radio to monitor only advertisements from targeted device (hardware filter needed)
+	this->setFilter(true, address[0], address[1], address[2], address[3], address[4], address[5]);
 
-	/* Entering connection initiation mode. */
-	this->controllerState = CONNECTION_INITIATION;
-
-    /* 
-     * Enable radio. Radio will be configured in RX mode by default with auto TX and address filtering.
-     * Only a PDU coming from the target BLE device will cause the radio to send our connection request,
-     * and the controller will be notified of this received PDU as soon as it is received (while the radio
-     * is sending the connection request in response).
-     *
-     * Enabling the radio basically starts the automatic connection request transmission and the received
-     * advertising PDU (from our target device) is handled by the controller's onReceive() method, causing
-     * it to send the first connection packet and synchronize with the target device.
-     */
-    this->radio->enable();
+	// Reload Radio configuration (to take into account radio custom parameters)
+	this->radio->reload();
 }
 
 
@@ -2521,9 +2504,6 @@ void BLEController::initializeConnection() {
 	this->clearConnectionUpdate();
     this->clearPhyUpdate();
 
-	// Radio configuration
-	this->setHardwareConfiguration(this->connectionInitiationData.accessAddress, this->connectionInitiationData.crcInit);
-
 	// Timers configuration
 	if (this->connectionTimer == NULL) {
 		this->connectionTimer = this->timerModule->getTimer();
@@ -2543,6 +2523,9 @@ void BLEController::initializeConnection() {
 
 	this->setAnchorPoint(TimerModule::instance->getTimestamp());
 
+	// Radio configuration
+	this->setHardwareConfiguration(this->connectionInitiationData.accessAddress, this->connectionInitiationData.crcInit);
+
 	this->masterSCA = this->connectionInitiationData.sca;
 	this->slaveSCA = 20;
 
@@ -2556,7 +2539,7 @@ void BLEController::initializeConnection() {
 }
 
 bool BLEController::sendFirstConnectionPacket() {
-    this->initializeConnection();
+	this->initializeConnection();
 	this->simulatedMasterSequenceNumbers.nesn = 0;
 	this->simulatedMasterSequenceNumbers.sn = 0;
 
@@ -2564,7 +2547,7 @@ bool BLEController::sendFirstConnectionPacket() {
 	this->temporaryPayload.payload[1] = 0x00;
 	this->temporaryPayload.size = 2;
 	this->radio->send(this->temporaryPayload.payload, this->temporaryPayload.size, BLEController::channelToFrequency(this->channel), this->channel);
-    return false;
+	return false;
 }
 
 /**
@@ -2589,6 +2572,7 @@ bool BLEController::prepareSlaveConnection() {
 }
 
 void BLEController::connectionInitiationAdvertisementProcessing(BLEPacket *pkt) {
+
 	// Update the packet direction
 	pkt->updateSource(DIRECTION_UNKNOWN);
 	// Transmit the packet to host
@@ -2599,14 +2583,8 @@ void BLEController::connectionInitiationAdvertisementProcessing(BLEPacket *pkt) 
 			this->initTimer = this->timerModule->getTimer();
 			this->initTimer->setMode(SINGLE_SHOT);
 			this->initTimer->setCallback((ControllerCallback)&BLEController::sendFirstConnectionPacket, this);
-			/* Anchor to this ADV_IND's own hardware-captured reception
-			 * timestamp, not "now": addPacket() above already ran the full
-			 * synchronous reporting pipeline (BLEPacket/WHAD message
-			 * allocation and serialization, queue push), and under RF
-			 * traffic load that delay alone is enough to push a plain
-			 * start() past this timer's intended BLE slot. */
 			this->initTimer->update(150 + 43*8 + 1250 + this->connectionInitiationData.windowOffset * 1250);
-			this->initTimer->start(pkt->getTimestamp());
+			this->initTimer->start();
 		}
 	}
 
@@ -2651,8 +2629,7 @@ void BLEController::connectionInitiationConnectedSlaveProcessing(BLEPacket *pkt)
 	}
 }
 void BLEController::advertisementScanningProcessing(BLEPacket *pkt) {
-    /* If in active scan mode and no scan request sent, let's send a new scan request. */
-    if (this->activeScanning && !this->scanReqSent) {
+	if (this->activeScanning) {
 		// Build connection request
 		size_t scan_request_size;
 		uint8_t *scan_request;
@@ -2660,9 +2637,6 @@ void BLEController::advertisementScanningProcessing(BLEPacket *pkt) {
 		uint8_t address[6];
 		bool random;
 		if (pkt->extractAdvertiserAddress(address, &random)) {
-            /* Scan request planned for TX. */
-            this->scanReqSent = true;
-
 			BLEPacket::forgeScanRequest(
 					&scan_request,
 					&scan_request_size,
@@ -2700,8 +2674,7 @@ void BLEController::advertisementScanningProcessing(BLEPacket *pkt) {
 			this->radio->setFastRampUpTime(false);
 			this->radio->updateTXBuffer(scan_request, scan_request_size);
 			free(scan_request);
-            this->radio->enable();
-        }
+		}
 	}
 	// Update the packet direction
 	pkt->updateSource(DIRECTION_UNKNOWN);
@@ -2799,26 +2772,12 @@ void BLEController::connectionManagementProcessing(BLEPacket *pkt) {
 
 
 void BLEController::disconnect() {
-	/** 
-     * Must release timers when disconnecting from either an established
-	 * connection (SIMULATING_MASTER) or a still-in-progress connection
-	 * attempt (CONNECTION_INITIATION: connectionTimer/timeoutTimer/
-	 * initTimer started by connect()/initializeConnection()). Without this,
-	 * a Disconnect sent before the connection fully establishes leaves
-	 * those timers allocated and never released, and enough such cycles
-	 * exhaust the timer pool (TimerModule only has 10 slots) - which then
-	 * crashes the next time any getTimer() call elsewhere in this
-	 * controller dereferences its unchecked NULL result.
-     **/
 	if (this->controllerState == SIMULATING_MASTER) {
 		uint8_t *terminate_ind;
 		size_t terminate_ind_size;
 		BLEPacket::forgeTerminateInd(&terminate_ind, &terminate_ind_size,0x13);
 		this->setMasterPayload(terminate_ind,terminate_ind_size);
 		this->connectionLost();
-	}
-	else if (this->controllerState == CONNECTION_INITIATION) {
-		this->releaseTimers();
 	}
 }
 void BLEController::masterPacketProcessing(BLEPacket *pkt) {
@@ -3338,16 +3297,8 @@ void BLEController::onReceive(uint32_t timestamp, uint8_t size, uint8_t *buffer,
         /* Process incoming packet. */
 		BLEPacket *pkt = new BLEPacket(this->accessAddress,buffer, size,timestamp, relativeTimestamp, 0, this->channel,rssi, crcValue, this->getPhy());
 		if (pkt->isAdvertisement()) {
-			/* Every advertising-channel PDU type (ADV_IND, ADV_NONCONN_IND,
-			 * SCAN_REQ/RSP, CONNECT_REQ, ...) carries at least a 6-byte
-			 * address field, so a declared length below 6 can't be a real
-			 * advertisement - it's noise (RF artifact, coincidental CRC
-			 * match on a short/garbled reception, etc). Drop it instead of
-			 * reporting a structurally-invalid PDU to the host. */
-			if (pkt->extractPayloadLength() >= 6) {
-				// If the packet is an advertisement, call onAdvertisementPacket method
-				this->advertisementPacketProcessing(pkt);
-			}
+			// If the packet is an advertisement, call onAdvertisementPacket method
+			this->advertisementPacketProcessing(pkt);
 		}
 		else {
 			// If the packet is a connection packet, call onConnectionPacket
@@ -3374,35 +3325,3 @@ void BLEController::onJam(uint32_t timestamp) {
 }
 
 void BLEController::onEnergyDetection(uint32_t timestamp, uint8_t value) {}
-
-whad::ble::Phy BLEController::getPhy() {
-    switch (this->radio->getPhy()) {
-        case BLE_1MBITS:
-            return whad::ble::Phy::LE1Mbit;
-
-        case BLE_2MBITS:
-            return whad::ble::Phy::LE2Mbit;
-
-        default:
-            return whad::ble::Phy::Undefined;
-    }
-}
-
-void BLEController::onSent(uint32_t timestamp) {
-    if ((this->controllerState == SCANNING) && this->activeScanning) {
-        /* Scanning request has been sent. */
-        this->scanReqSent = false;
-
-        /* Stop timeout timer. */
-        if (this->timeoutTimer != NULL) {
-            this->timeoutTimer->stop();
-        }
-    }
-}
-
-void BLEController::scanReqFailed() {
-    if ((this->controllerState == SCANNING) && this->activeScanning) {
-        /* Scanning request has been sent. */
-        this->scanReqSent = false;
-    }
-}
