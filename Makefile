@@ -1,4 +1,4 @@
-PROJECT_NAME     := injectable
+PROJECT_NAME     := butterfly
 TARGETS          := nrf52840_xxaa
 OUTPUT_DIRECTORY := build
 DIST_DIRECTORY 	 := dist
@@ -356,18 +356,6 @@ ifeq ($(PLATFORM),BOARD_PCA10059)
 	@echo "Done :)"
 endif
 
-
-remote_send: create_builddir
-ifeq ($(PLATFORM),BOARD_PCA10059)
-	@echo "Generating DFU package ..."
-	rm -f $(OUTPUT_DIRECTORY)/dfu.zip
-	$(NRFUTIL) pkg generate --hw-version 52 --sd-req 0x00 --debug-mode --application $(OUTPUT_DIRECTORY)/nrf52840_xxaa.hex $(OUTPUT_DIRECTORY)/dfu.zip
-	@echo "Flashing device ..."
-	scp $(OUTPUT_DIRECTORY)/dfu.zip wihart:/tmp/dfu.zip
-	@echo "Done :)"
-	sleep 1	
-	ssh wihart "butterfly_flash.py /dev/ttyACM0 /tmp/dfu.zip"
-endif
 
 send: create_builddir
 ifeq ($(PLATFORM),BOARD_PCA10059)
