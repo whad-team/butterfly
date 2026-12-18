@@ -54,8 +54,7 @@ public:
     void setDefaultChannel(uint32_t channel);
     uint32_t getDefaultChannel();
 
-    bool isNetworkKeySet;
-
+    bool isNetworkKeySet();
     void setNetworkKey(uint8_t *key);
     uint8_t * getNetworkKey();
 
@@ -63,7 +62,7 @@ private:
     uint32_t m_default_channel = 0;
 
     uint8_t m_nwk_key[16];
-
+    bool m_is_key_set;
 
     uint64_t m_last_sync_asn = 0;
     uint32_t m_last_sync_timestamp = 0;

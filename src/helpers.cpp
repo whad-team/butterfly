@@ -1,4 +1,5 @@
 #include "helpers.h"
+#include "mbedtls/ccm.h"
 
 /* Magic value tables */
 
@@ -283,6 +284,27 @@ bool correct_size_dot15d4(uint8_t data[],int max) {
 		i++;
 	}
 	return false;
+}
+
+
+
+// WirelessHART ACK MIC: authenticate the DLPDU, no encryption, 4-byte MIC.
+int ccm_star_mic(const uint8_t key[16], const uint8_t nonce[13], const uint8_t *ack, size_t ack_len, uint8_t mic_out[4]){
+    mbedtls_ccm_context ctx;
+    mbedtls_ccm_init(&ctx);
+
+    int ret = mbedtls_ccm_setkey(&ctx, MBEDTLS_CIPHER_ID_AES, key, 128);
+    if (ret == 0) {
+        ret = mbedtls_ccm_star_encrypt_and_tag(
+                &ctx,
+                0,
+                nonce, 13, 
+                ack, ack_len, 
+                NULL, NULL,
+                mic_out, 4);
+    }
+    mbedtls_ccm_free(&ctx);
+    return ret;
 }
 
 

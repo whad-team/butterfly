@@ -755,7 +755,7 @@ uint64_t Dot15d4Packet::extractASN(){
 	return (uint64_t) 0; //not an adv	
 }
 
-uint8_t Dot15d4Packet::extractWiHARTDLspecifier(){
+uint8_t Dot15d4Packet::extractWiHARTDLspecifier() {
 	size_t DLspecifier = 10;
 	if(this->extractSourceAddressMode() == ADDR_EXTENDED){
 		DLspecifier += 6; 
