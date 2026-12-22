@@ -34,6 +34,17 @@ Dot15d4Controller::Dot15d4Controller(Radio *radio) : Controller(radio) {
 	this->controllerState = RECEIVING;
 	this->shortAddress = 0xFFFF;
 	this->extendedAddress = 0x1122334455667788;
+
+	this->syncTimer = NULL;
+	this->sendTimer = NULL;
+
+	this->known_link = false;
+
+	this->network = tsch::Network();
+}
+
+tsch::Network* Dot15d4Controller::getNetwork() {
+    return &(this->network);
 }
 
 void Dot15d4Controller::setShortAddress(uint16_t shortAddress) {
@@ -58,26 +69,26 @@ void Dot15d4Controller::setChannel(int channel) {
 }
 
 void Dot15d4Controller::send(uint8_t *data, size_t size, bool raw) {
-			if (this->attackStatus.attack == DOT15D4_ATTACK_CORRECTION) {
-				//Core::instance->getLinkModule()->sendSignalToSlave(STOP_SLAVE_RADIO);
-				this->setNativeConfiguration();
-				this->radio->send(data,size,Dot15d4Controller::channelToFrequency(this->channel), 0x00);
-				nrf_delay_us((size+6)*8*1000/250);
-				this->setWazabeeConfiguration();
-				//Core::instance->getLinkModule()->sendSignalToSlave(START_SLAVE_RADIO);
-			}
-			else if (raw) {
-				this->setRawConfiguration();
-				this->radio->send(data,size,Dot15d4Controller::channelToFrequency(this->channel), 0x00);
-				nrf_delay_us((size+6)*8*1000/250);
-				this->setNativeConfiguration();
+	if (this->attackStatus.attack == DOT15D4_ATTACK_CORRECTION) {
+		//Core::instance->getLinkModule()->sendSignalToSlave(STOP_SLAVE_RADIO);
+		this->setNativeConfiguration();
+		this->radio->send(data,size,Dot15d4Controller::channelToFrequency(this->channel), 0x00);
+		nrf_delay_us((size+6)*8*1000/250);
+		this->setWazabeeConfiguration();
+		//Core::instance->getLinkModule()->sendSignalToSlave(START_SLAVE_RADIO);
+	}
+	else if (raw) {
+		this->setRawConfiguration();
+		this->radio->send(data,size,Dot15d4Controller::channelToFrequency(this->channel), 0x00);
+		nrf_delay_us((size+6)*8*1000/250);
+		this->setNativeConfiguration();
 
-			}
-			else {
-				this->setNativeConfiguration();
-				this->radio->send(data,size,Dot15d4Controller::channelToFrequency(this->channel), 0x00);
-				nrf_delay_us((size+6)*8*1000/250);
-			}
+	}
+	else {
+		this->setNativeConfiguration();
+		this->radio->send(data,size,Dot15d4Controller::channelToFrequency(this->channel), 0x00);
+		nrf_delay_us((size+6)*8*1000/250);
+	}
 }
 
 void Dot15d4Controller::setJammerConfiguration() {
@@ -217,8 +228,23 @@ void Dot15d4Controller::enterEDScanMode() {
 }
 
 void Dot15d4Controller::stop() {
-		this->started = false;
+	this->started = false;
     this->radio->disable();
+
+    if (this->syncTimer != NULL) {
+        this->syncTimer->stop();
+		this->syncTimer->release();
+		this->syncTimer = NULL;
+    }
+    if (this->sendTimer != NULL) {
+        this->sendTimer->stop();
+		this->sendTimer->release();
+		this->sendTimer = NULL;
+    }
+    
+	this->getNetwork()->reset();
+    
+    this->known_link = false;
 }
 
 
@@ -349,6 +375,24 @@ Dot15d4Packet* Dot15d4Controller::wazabeeDecoder(uint8_t *buffer, uint8_t size,u
 	return new Dot15d4Packet(output_buffer+1,output_buffer[1]+1-2,timestamp,source,this->channel, rssi, fcsValue, rssi);
 }
 
+/* Time-slotted Channel Hopping related commands */
+bool Dot15d4Controller::isTSCHEnabled() {
+	return this->tsch;
+}
+
+void Dot15d4Controller::configureTSCH(bool enable) {	
+	this->tsch = enable;
+
+	if (enable) {
+		bsp_board_led_on(0);
+		bsp_board_led_on(1);
+	}
+	else {
+		bsp_board_led_off(0);
+		bsp_board_led_off(1);
+	}
+}
+
 void Dot15d4Controller::sendJammingReport(uint32_t timestamp) {
     /* Craft a jammed notification. */
     whad::NanoPbMsg *notification = new whad::dot15d4::Jammed(timestamp);
@@ -358,6 +402,328 @@ void Dot15d4Controller::sendJammingReport(uint32_t timestamp) {
 
     /* Free notification wrapper. */
     delete notification;
+}
+
+void Dot15d4Controller::scheduleFrameTx(uint64_t asn, uint8_t* frame, size_t size, uint32_t wait_offset, bool asap) {
+    if (this->txTaskCount >= MAX_TX_TASKS) {
+        return;
+    }
+
+    this->txQueue[this->txTaskCount].target_asn = asn;
+    this->txQueue[this->txTaskCount].buffer_size = size;
+	this->txQueue[this->txTaskCount].wait_offset = wait_offset;
+    this->txQueue[this->txTaskCount].send_asap = asap;
+    memcpy(this->txQueue[this->txTaskCount].buffer, frame, size);
+    
+    this->txTaskCount++;
+}
+
+void Dot15d4Controller::checkAndExecuteTx(uint64_t current_slot) {
+    for (int i = this->txTaskCount - 1; i >= 0; i--) {
+        
+        if ((this->txQueue[i].send_asap) || (this->txQueue[i].target_asn == current_slot)) {
+            
+			this->txTmpBufferSize = this->txQueue[i].buffer_size;
+			memcpy(this->txTmpBuffer, this->txQueue[i].buffer, this->txQueue[i].buffer_size);
+			
+
+			if (this->sendTimer == NULL) {
+				this->sendTimer = TimerModule::instance->getTimer();
+			}
+			else {	
+				this->sendTimer->stop();
+				this->sendTimer->release();
+				this->sendTimer = NULL;
+				this->sendTimer = TimerModule::instance->getTimer();
+			}
+
+			this->sendTimer->setMode(SINGLE_SHOT);
+			int32_t offset = this->txQueue[i].wait_offset;
+			
+			if (offset <= 200) {
+				this->sendNow();
+				this->sendTimer->stop();
+				this->sendTimer->release();
+				this->sendTimer = NULL;
+			}
+			else {
+				this->sendTimer->setCallback((ControllerCallback)&Dot15d4Controller::sendNow, this);
+				this->sendTimer->update(offset+TsTxOffset);
+				this->sendTimer->start();
+			}
+			//this->send(this->txQueue[i].buffer, this->txQueue[i].buffer_size, false);
+            
+			if (i < this->txTaskCount - 1) {
+                this->txQueue[i] = this->txQueue[this->txTaskCount - 1];
+            }
+            this->txTaskCount--;
+            break; 
+        }
+
+		else if (this->txQueue[i].target_asn < current_slot) {
+            if (i < this->txTaskCount - 1) {
+                this->txQueue[i] = this->txQueue[this->txTaskCount - 1];
+            }
+            this->txTaskCount--;
+        }
+    }
+}
+
+void Dot15d4Controller::sendNow() {
+	this->radio->send(
+		this->txTmpBuffer, 
+		this->txTmpBufferSize, 
+		Dot15d4Controller::channelToFrequency(this->channel),
+		0x00
+	);
+}
+
+bool Dot15d4Controller::frequencyHop() {
+    if (!this->isTSCHEnabled()) return false;
+    
+    uint32_t timestamp = this->syncTimer->getLastTimestamp();
+    this->getNetwork()->setStartOfSlotTimestamp(timestamp);
+
+	this->getNetwork()->setAsn(this->getNetwork()->getAsn() + 1);
+    
+    if (this->getNetwork()->getChannelMap() == 0) return true;
+
+    int channelOffset = this->getNetwork()->getChannelOffset();
+    if (channelOffset != CHANNEL_OFFSET_NOT_DEFINED) {
+        uint32_t numChannels = this->getNetwork()->getNumberOfActiveChannels();
+        uint32_t channelIndex = (this->getNetwork()->getAsn() + channelOffset) % numChannels;
+        
+        int activeChannel = 11 + this->getNetwork()->getActiveChannel(channelIndex);
+        
+        if (this->getChannel() != activeChannel) {
+            this->setChannel(activeChannel);     
+        }
+		this->known_link = true;
+    }
+	else {
+        if ((uint32_t)(this->getChannel()) != this->getNetwork()->getDefaultChannel()) {
+            this->setChannel(this->getNetwork()->getDefaultChannel());           
+        }
+		this->known_link = false;
+    }
+
+	this->checkAndExecuteTx(this->getNetwork()->getAsn());
+	return true;
+}
+
+bool Dot15d4Controller::handleTSCHSynchronisation(Dot15d4Packet* pkt, uint32_t timestamp) {
+	if (!this->isTSCHEnabled() || pkt == NULL) return false;
+
+	uint64_t timeslotDuration = 10000;
+	
+	if (pkt->isWiHARTAdvertisement()) {
+		if (
+			(pkt->extractPanId() == this->getNetwork()->getPanId()) || 
+			(this->getNetwork()->getPanId() == 0)
+			)
+		{
+			uint64_t advAsn = pkt->extractASN();
+
+			if (this->syncTimer == NULL) {
+				this->syncTimer = TimerModule::instance->getTimer();
+				this->syncTimer->setMode(REPEATED);
+				this->syncTimer->setCallback((ControllerCallback)&Dot15d4Controller::frequencyHop, this);
+				
+				this->getNetwork()->setDefaultChannel(this->getChannel());
+				this->getNetwork()->setPanId(pkt->extractPanId());
+				this->getNetwork()->setAsn(advAsn);
+				this->syncTimer->update(timeslotDuration, timestamp - TsTxOffset);
+				this->syncTimer->start();
+				
+				this->getNetwork()->setStartOfSlotTimestamp(timestamp - TsTxOffset);
+			} else {
+				this->getNetwork()->setAsn(advAsn);
+				this->syncTimer->update(timeslotDuration, timestamp - TsTxOffset);
+				this->getNetwork()->setLastSync(timestamp, pkt->extractASN());
+			}
+		}
+	}
+	else {
+		if (this->known_link && !pkt->isWiHARTAcknowledgement()) {
+			this->getNetwork()->setLastSync(timestamp, pkt->extractASN());
+		}
+
+	}
+
+	uint32_t localStartOfSlot = this->getNetwork()->getStartOfSlotTimestamp();
+
+	pkt->setTSCHMetadata(
+		this->getNetwork()->getAsn(),
+		localStartOfSlot,
+		timeslotDuration,
+		Dot15d4Controller::channelToFrequency(this->channel),
+		this->getNetwork()->getNumberOfActiveChannels(),
+		5000000
+	);
+	
+	return true;
+}
+
+
+void Dot15d4Controller::scheduleAckTransmission(uint32_t delay) {
+    if (this->sendTimer == NULL) {
+        this->sendTimer = TimerModule::instance->getTimer();
+    }
+    else {
+        this->sendTimer->stop();
+        this->sendTimer->release();
+        this->sendTimer = TimerModule::instance->getTimer();
+    }
+
+    this->sendTimer->setMode(SINGLE_SHOT);
+    this->sendTimer->setCallback(
+        (ControllerCallback)&Dot15d4Controller::sendNow, this
+    );
+    this->sendTimer->update(delay);
+    this->sendTimer->start();
+}
+
+
+void Dot15d4Controller::handleAutoAcknowledgement(Dot15d4Packet* pkt, uint32_t timestamp) {
+    if (!this->autoAcknowledgement) {
+        return;
+    }
+
+    Dot15d4AddressMode mode = pkt->extractDestinationAddressMode();
+
+    bool isShortAddress =
+        mode == ADDR_SHORT &&
+        pkt->extractShortDestinationAddress() != 0xFFFF &&
+        pkt->extractShortDestinationAddress() == this->shortAddress;
+
+    bool isExtendedAddress =
+        mode == ADDR_EXTENDED &&
+        pkt->extractExtendedDestinationAddress() == this->extendedAddress;
+
+    if (!isShortAddress && !isExtendedAddress) {
+        return;
+    }
+
+	// Wireless Hart auto acknowledgement feature
+    if (this->isTSCHEnabled() &&
+        this->getNetwork()->getPanId() != 0 &&
+        pkt->isWiHARTData()) {
+
+        uint8_t useNwkKey = pkt->extractWiHARTDLspecifier() & 0x8;
+
+        const uint8_t* key = (
+            network.isNetworkKeySet() && useNwkKey ?
+            network.getNetworkKey() :
+            tsch::WELL_KNOWN_KEY
+        );
+
+		// Generate nonce = ASN + 0 + shortaddr
+        uint8_t nonce[13];
+        uint64_t asn = this->getNetwork()->getAsn();
+
+        nonce[0] = (asn >> 32) & 0xff;
+        nonce[1] = (asn >> 24) & 0xff;
+        nonce[2] = (asn >> 16) & 0xff;
+        nonce[3] = (asn >> 8) & 0xff;
+        nonce[4] = asn & 0xff;
+
+        int16_t time_adj = timestamp -
+            this->getNetwork()->getStartOfSlotTimestamp() -
+            TsTxOffset - 1400;
+
+        uint8_t ack[26] = {};
+        uint8_t ackSize;
+
+        if (isShortAddress) {
+            nonce[5] = 0;
+            nonce[6] = 0;
+            nonce[7] = 0;
+            nonce[8] = 0;
+            nonce[9] = 0;
+            nonce[10] = 0;
+            nonce[11] = (this->shortAddress >> 8) & 0xff;
+            nonce[12] = this->shortAddress & 0xff;
+
+            ack[0] = 19;
+            ack[1] = 0x41;
+            ack[2] = 0x88;
+            ack[3] = pkt->extractSequenceNumber();
+            ack[4] = this->getNetwork()->getPanId() & 0xff;
+            ack[5] = (this->getNetwork()->getPanId() >> 8) & 0xff;
+            ack[6] = pkt->extractShortSourceAddress() & 0xff;
+            ack[7] = (pkt->extractShortSourceAddress() >> 8) & 0xff;
+            ack[8] = this->shortAddress & 0xff;
+            ack[9] = (this->shortAddress >> 8) & 0xff;
+            ack[10] = 0x20 | useNwkKey;
+            ack[11] = 0x00;
+            ack[12] = (time_adj >> 8) & 0xff;
+            ack[13] = time_adj & 0xff;
+
+            ccm_star_mic(key, nonce, &ack[1], 13, &ack[14]);
+
+            ackSize = 18;
+        }
+        else {
+            nonce[5] = (this->extendedAddress >> 56) & 0xff;
+            nonce[6] = (this->extendedAddress >> 48) & 0xff;
+            nonce[7] = (this->extendedAddress >> 40) & 0xff;
+            nonce[8] = (this->extendedAddress >> 32) & 0xff;
+            nonce[9] = (this->extendedAddress >> 24) & 0xff;
+            nonce[10] = (this->extendedAddress >> 16) & 0xff;
+            nonce[11] = (this->extendedAddress >> 8) & 0xff;
+            nonce[12] = this->extendedAddress & 0xff;
+
+            ack[0] = 25;
+            ack[1] = 0x41;
+            ack[2] = 0xe8;
+            ack[3] = pkt->extractSequenceNumber();
+            ack[4] = this->getNetwork()->getPanId() & 0xff;
+            ack[5] = (this->getNetwork()->getPanId() >> 8) & 0xff;
+            ack[6] = pkt->extractShortSourceAddress() & 0xff;
+            ack[7] = (pkt->extractShortSourceAddress() >> 8) & 0xff;
+
+            ack[8] = this->extendedAddress & 0xff;
+            ack[9] = (this->extendedAddress >> 8) & 0xff;
+            ack[10] = (this->extendedAddress >> 16) & 0xff;
+            ack[11] = (this->extendedAddress >> 24) & 0xff;
+            ack[12] = (this->extendedAddress >> 32) & 0xff;
+            ack[13] = (this->extendedAddress >> 40) & 0xff;
+            ack[14] = (this->extendedAddress >> 48) & 0xff;
+            ack[15] = (this->extendedAddress >> 56) & 0xff;
+
+            ack[16] = 0x20 | useNwkKey;
+            ack[17] = 0x00;
+            ack[18] = (time_adj >> 8) & 0xff;
+            ack[19] = time_adj & 0xff;
+
+            ccm_star_mic(key, nonce, &ack[1], 19, &ack[20]);
+
+            ackSize = 24;
+        }
+
+        memset(this->txTmpBuffer, 0, MAX_DOT15D4_SIZE);
+        memcpy(this->txTmpBuffer, ack, ackSize);
+        this->txTmpBufferSize = ackSize;
+
+        this->scheduleAckTransmission(400);
+    }
+
+	// Zigbee auto acknowldement feature
+    else if (pkt->extractAcknowledgmentRequest()) {
+        nrf_delay_us(5 * (4 * 1000 / 250));
+
+        uint8_t ack_packet[4] = {
+            5, 0x02, 0x00, pkt->extractSequenceNumber()
+        };
+
+        this->radio->send(
+            ack_packet, 4,
+            Dot15d4Controller::channelToFrequency(this->channel),
+            0x00
+        );
+
+        nrf_delay_us((4 + 6) * 8 * 1000 / 250);
+    }
 }
 
 void Dot15d4Controller::onReceive(uint32_t timestamp, uint8_t size, uint8_t *buffer, CrcValue crcValue, uint8_t rssi) {
@@ -375,22 +741,15 @@ void Dot15d4Controller::onReceive(uint32_t timestamp, uint8_t size, uint8_t *buf
 		pkt = new Dot15d4Packet(buffer,1+buffer[0]-2,timestamp,RECEIVER,this->channel,rssi,crcValue, (uint8_t)(lqi > 63 ? 255 : lqi*4));
 	}
 
+	if (this->isTSCHEnabled()) {
+		this->handleTSCHSynchronisation(pkt, timestamp);
+	}
+
 	if (pkt != NULL) {
 		this->addPacket(pkt);
 
-		if (pkt->extractAcknowledgmentRequest() && this->autoAcknowledgement) {
-			Dot15d4AddressMode mode = pkt->extractDestinationAddressMode();
-			if (
-					(mode == ADDR_SHORT && pkt->extractShortDestinationAddress() != 0xFFFF && pkt->extractShortDestinationAddress() == this->shortAddress) ||
-					(mode == ADDR_EXTENDED && pkt->extractExtendedDestinationAddress() == this->extendedAddress)
-				) {
-
-					nrf_delay_us(5*(4*1000/250));
-					uint8_t ack_packet[4] = {5, 0x02, 0x00, pkt->extractSequenceNumber()};
-					this->radio->send(ack_packet,4,Dot15d4Controller::channelToFrequency(this->channel), 0x00);
-					nrf_delay_us((4+6)*8*1000/250);
-
-			}
+		if (this->autoAcknowledgement) {
+			        this->handleAutoAcknowledgement(pkt, timestamp);
 		}
 		delete pkt;
 	}

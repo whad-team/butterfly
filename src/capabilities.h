@@ -48,7 +48,15 @@ const whad_domain_desc_t CAPABILITIES[] = {
       CMD(dot15d4_Dot15d4Command_EndDeviceMode) |
       CMD(dot15d4_Dot15d4Command_CoordinatorMode) |
       CMD(dot15d4_Dot15d4Command_RouterMode) |
-      CMD(dot15d4_Dot15d4Command_ManInTheMiddle)
+      CMD(dot15d4_Dot15d4Command_ManInTheMiddle) |
+      CMD(dot15d4_Dot15d4Command_ConfigureTSCH) |
+      CMD(dot15d4_Dot15d4Command_AddLink) |
+      CMD(dot15d4_Dot15d4Command_DeleteLink) |
+      CMD(dot15d4_Dot15d4Command_UpdateSuperframe) |
+      CMD(dot15d4_Dot15d4Command_DeleteSuperframe) |
+      CMD(dot15d4_Dot15d4Command_SetChannelMap) |
+      CMD(dot15d4_Dot15d4Command_SendInSlot) |
+      CMD(dot15d4_Dot15d4Command_SetNetworkKey)
       )
   },
   {
@@ -78,6 +86,33 @@ const whad_domain_desc_t CAPABILITIES[] = {
       CMD(unifying_UnifyingCommand_LogitechKeyboardMode) |
       CMD(unifying_UnifyingCommand_LogitechMouseMode) |
       CMD(unifying_UnifyingCommand_SniffPairing)
+
+
+      )
+  },
+  {
+    DOMAIN_ANT,
+    (whad_capability_t)(discovery_Capability_Sniff | discovery_Capability_Inject | discovery_Capability_Jam | discovery_Capability_SimulateRole),
+    (
+      CMD(ant_ANTCommand_SetDeviceNumber) |
+      CMD(ant_ANTCommand_SetDeviceType) |
+      CMD(ant_ANTCommand_SetTransmissionType) |
+      CMD(ant_ANTCommand_SetChannelPeriod) |
+      CMD(ant_ANTCommand_SetNetworkKey) |
+      CMD(ant_ANTCommand_AssignChannel) |
+      CMD(ant_ANTCommand_UnassignChannel) |
+      CMD(ant_ANTCommand_OpenChannel) |
+      CMD(ant_ANTCommand_CloseChannel) |
+      CMD(ant_ANTCommand_SetRFChannel) |
+      CMD(ant_ANTCommand_Sniff) |
+      CMD(ant_ANTCommand_Jam) |
+      CMD(ant_ANTCommand_SendRaw) |
+      CMD(ant_ANTCommand_MasterMode) |
+      CMD(ant_ANTCommand_SlaveMode) |
+      CMD(ant_ANTCommand_Start) |
+      CMD(ant_ANTCommand_Stop) |
+      CMD(ant_ANTCommand_ListChannels) |
+      CMD(ant_ANTCommand_ListNetworks)
 
 
       )

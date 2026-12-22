@@ -42,6 +42,16 @@ void Controller::sendDebug(const char* msg) {
     delete message;
 }
 
+/**
+ * @brief   Called when a packet has been sent by the radio.
+ *
+ * @param[in]   timestamp   Timestamp (us) when the packet has been sent
+ * @param[in]   size        Packet size
+ * @param[in]   buffer      Packet bytes
+ */
+
+void Controller::onSent(uint32_t timestamp) {
+}
 
 /**
  * @brief   Create a WHAD notification message from a received packet.
@@ -56,20 +66,32 @@ whad::NanoPbMsg *Controller::buildMessageFromPacket(Packet* packet) {
   if (packet->getPacketType() == BLE_PACKET_TYPE) {
     BLEPacket *blePacket = static_cast<BLEPacket*>(packet);
 
-    /* Craft a BLE Raw PDU packet notification. */
+    /* Craft a BLE Raw PDU packet notification.
+     *
+     * The PDU length must come from the size we actually captured
+     * (getPacketSize() - 11: minus the 4-byte access address prefix, the
+     * 4-byte relative timestamp, and the 3-byte CRC suffix BLEPacket's
+     * buffer is laid out with), NOT from extractPayloadLength(), which
+     * reads a length byte taken at face value from the received-over-the-
+     * air data. If that byte disagrees with what was actually captured
+     * (e.g. a declared length larger than the radio's configured MAXLEN,
+     * or any other corruption upstream), trusting it here reads past
+     * BLEPacket's own buffer - a heap over-read whose garbage then gets
+     * reported to the host as if it were the packet. */
     message = new whad::ble::RawPdu(
         blePacket->getChannel(),
         blePacket->getRssi(),
         blePacket->getConnectionHandle(),
         blePacket->getAccessAddress(),
-        whad::ble::PDU(packet->getPacketBuffer()+4, blePacket->extractPayloadLength() + 2),
+        whad::ble::PDU(packet->getPacketBuffer()+4, blePacket->getPacketSize() - 11),
         blePacket->getCrc(),
         blePacket->isCrcValid(),
         blePacket->getTimestamp(),
         (blePacket->getAccessAddress()==0x8e89bed6)?0:blePacket->getRelativeTimestamp(),
         (whad::ble::Direction)blePacket->getSource(),
         false,
-        false
+        false,
+        blePacket->getPhy()
     );
   }
   else if (packet->getPacketType() == DOT15D4_PACKET_TYPE) {
@@ -86,6 +108,16 @@ whad::NanoPbMsg *Controller::buildMessageFromPacket(Packet* packet) {
     packet.addFcsValidity(dot15d4Packet->isCrcValid());
     packet.addRssi(dot15d4Packet->getRssi());
     packet.addTimestamp(dot15d4Packet->getTimestamp());
+
+    if (dot15d4Packet->isTSCHMetadataEnabled()) {
+        packet.addAsn(dot15d4Packet->getASN());
+        packet.addStartOfSlotTimestamp(dot15d4Packet->getStartOfSlotTimestamp());
+        packet.addTimeSlot(dot15d4Packet->getTimeSlot());
+        packet.addBaseChannelFrequency(dot15d4Packet->getBaseChannelFrequency());
+        packet.addNumberOfChannels(dot15d4Packet->getNumberOfChannels());
+        packet.addChannelSpacing(dot15d4Packet->getChannelSpacing());
+    
+    }
     message = new whad::dot15d4::RawPduReceived(packet);
   }
   else if (packet->getPacketType() == ESB_PACKET_TYPE) {
@@ -143,6 +175,22 @@ whad::NanoPbMsg *Controller::buildMessageFromPacket(Packet* packet) {
         /* Notification. */
         message = dynamic_cast<whad::NanoPbMsg*>(esbRawPacketRecvd);
     }
+  }
+  else if (packet->getPacketType() == ANT_PACKET_TYPE) {
+    ANTPacket *antPacket = static_cast<ANTPacket*>(packet);
+
+    whad::ant::Packet pkt(antPacket->getPacketBuffer(), antPacket->getPacketSize() - 2);
+
+     whad::ant::RawPacketReceived *antMessage = new whad::ant::RawPacketReceived(
+        antPacket->getChannel(), // rf_channel
+        antPacket->getSource(), // channel_number
+        pkt
+    );
+    antMessage->setRssi(antPacket->getRssi());
+    antMessage->setTimestamp(antPacket->getTimestamp());
+    antMessage->setCrcValidity(antPacket->isCrcValid());
+    antMessage->setCrc(antPacket->getCrc());
+    message = antMessage;
   }
   else if (packet->getPacketType() == GENERIC_PACKET_TYPE) {
     GenericPacket* genPacket = static_cast<GenericPacket*>(packet);

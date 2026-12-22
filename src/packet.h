@@ -44,6 +44,7 @@ class Packet {
 		uint8_t getChannel();
 		int8_t getRssi();
 		uint64_t getTimestamp();
+		void updateTimestamp(uint64_t timestamp);
 		bool isCrcValid();
 };
 
@@ -72,6 +73,7 @@ class BLEPacket : public Packet {
 		uint32_t accessAddress;
 		uint64_t timestampRelative;
 		int connectionHandle;
+        whad::ble::Phy phy;
 
 	public:
 		static bool needResponse(uint8_t *payload, size_t size);
@@ -83,7 +85,7 @@ class BLEPacket : public Packet {
 		static void forgeAdvInd(uint8_t **payload,size_t *size, uint8_t *advertiser, bool advertiserRandom,  uint8_t *data, size_t dataSize);
 		static void forgeScanResponse(uint8_t **payload,size_t *size, uint8_t *advertiser, bool advertiserRandom,  uint8_t *data, size_t dataSize, bool targetRandom);
 
-		BLEPacket(uint32_t accessAddress,uint8_t *packetBuffer, size_t packetSize, uint32_t timestamp, uint32_t timestampRelative, uint8_t source, uint8_t channel,int8_t rssi,CrcValue crcValue);
+		BLEPacket(uint32_t accessAddress,uint8_t *packetBuffer, size_t packetSize, uint32_t timestamp, uint32_t timestampRelative, uint8_t source, uint8_t channel,int8_t rssi,CrcValue crcValue, whad::ble::Phy phy);
 
 		int getConnectionHandle();
 		void setConnectionHandle(int connectionHandle);
@@ -126,21 +128,66 @@ class BLEPacket : public Packet {
 
 		BLEAdvertisementType extractAdvertisementType();
 		uint32_t getAccessAddress();
+        whad::ble::Phy getPhy();
 };
 
 class Dot15d4Packet : public Packet {
 	protected:
 		uint8_t lqi;
+		
+		bool tschMetadataEnabled;
 
+		uint64_t asn;
+		uint32_t startOfSlotTimestamp;
+		uint64_t timeSlot;
+		uint32_t baseChannelFrequency;
+		uint32_t numberOfChannels;
+		uint32_t channelSpacing;
+		 
 	public:
 		Dot15d4Packet(uint8_t *packetBuffer, size_t packetSize, uint32_t timestamp, uint8_t source, uint8_t channel, int8_t rssi, CrcValue crcValue, uint8_t lqi);
 		bool extractAcknowledgmentRequest();
 		uint8_t extractSequenceNumber();
 		uint8_t getLQI();
 		Dot15d4AddressMode extractDestinationAddressMode();
+		Dot15d4AddressMode extractSourceAddressMode();
+
 		uint16_t extractShortDestinationAddress();
 		uint64_t extractExtendedDestinationAddress();
+		uint16_t extractShortSourceAddress();
+		uint64_t extractExtendedSourceAddress();
+
+		uint64_t extractASN();
+		uint16_t extractChannelMap();
+		uint16_t extractPanId();
+		uint8_t extractWiHARTDLspecifier();
+		int16_t extractTimeAdjustment();
+
+		bool isWiHARTAcknowledgement();
+		bool isWiHARTAdvertisement();
+		bool isWiHARTKeepAlive();
+		bool isWiHARTDisconnect();
+		bool isWiHARTData();
+
 		uint32_t getFCS();
+
+		bool isTSCHMetadataEnabled();
+		void setTSCHMetadata(
+			uint64_t asn,
+			uint32_t startOfSlotTimestamp,
+			uint64_t timeSlot,
+			uint32_t baseChannelFrequency,
+			uint32_t numberOfChannels,
+			uint32_t channelSpacing
+		);
+		uint64_t getASN();
+		uint32_t getStartOfSlotTimestamp();
+		uint64_t getTimeSlot();
+		uint32_t getBaseChannelFrequency();
+		uint32_t getNumberOfChannels();
+		uint32_t getChannelSpacing();
+		
+		
 
 };
 
@@ -165,8 +212,16 @@ class ANTPacket : public Packet {
 	public:
 		ANTPacket(uint8_t *packetBuffer, size_t packetSize, uint32_t timestamp, uint8_t source, uint8_t channel, int8_t rssi, CrcValue crcValue, uint16_t preamble);
 
+		uint16_t getCrc();
 		uint16_t getDeviceNumber();
 		uint8_t getDeviceType();
+		uint8_t getTransmissionType();
+		bool isBroadcast();
+		bool isAck();
+		bool isEnd();
+		bool isSlot();
+		uint8_t getCount();
+
 };
 
 class MosartPacket : public Packet {

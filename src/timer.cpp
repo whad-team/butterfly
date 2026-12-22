@@ -106,19 +106,21 @@ void Timer::update(int duration) {
 }
 
 void Timer::update(int duration, int timestamp) {
-  this->duration = duration;
-  if (this->isStarted()) {
-    	//NVIC_DisableIRQ(TIMER4_IRQn);
-			if (this->base == 4) {
-	      NRF_TIMER4->CC[this->id] = timestamp + duration;
-				NRF_TIMER4->INTENSET |= 1 << (16+this->id);
-			}
-			else if (this->base == 3) {
-	      NRF_TIMER3->CC[this->id] = timestamp + duration;
-				NRF_TIMER3->INTENSET |= 1 << (16+this->id);
-			}
-    	//NVIC_ClearPendingIRQ(TIMER4_IRQn);
-    	//NVIC_EnableIRQ(TIMER4_IRQn);
+    this->duration = duration;
+    if (this->isStarted()) {
+        if (this->base == 4) {
+            //NVIC_DisableIRQ(TIMER4_IRQn);
+            NRF_TIMER4->CC[this->id] = timestamp + duration;
+            NRF_TIMER4->INTENSET |= 1 << (16+this->id);
+            //NVIC_ClearPendingIRQ(TIMER4_IRQn);
+            //NVIC_EnableIRQ(TIMER4_IRQn);
+        } else if (this->base == 3) {
+			//NVIC_DisableIRQ(TIMER3_IRQn);
+            NRF_TIMER3->CC[this->id] = timestamp + duration;
+            NRF_TIMER3->INTENSET |= 1 << (16+this->id);
+            //NVIC_ClearPendingIRQ(TIMER3_IRQn);
+            //NVIC_EnableIRQ(TIMER3_IRQn);
+        }
   }
 }
 
@@ -140,21 +142,24 @@ void Timer::setCallback(ControllerCallback callback, Controller* controller) {
 }
 
 void Timer::start() {
+    this->start(TimerModule::instance->getTimestamp());
+}
+
+void Timer::start(int timestamp) {
     this->started = true;
-		if (this->base == 4) {
-	    NVIC_DisableIRQ(TIMER4_IRQn);
-	    NRF_TIMER4->CC[this->id] = TimerModule::instance->getTimestamp() + this->duration;
-	    NRF_TIMER4->INTENSET |= 1 << (16+this->id);
-	    NVIC_ClearPendingIRQ(TIMER4_IRQn);
-	    NVIC_EnableIRQ(TIMER4_IRQn);
-		}
-		else if (this->base == 3) {
-			NVIC_DisableIRQ(TIMER3_IRQn);
-	    NRF_TIMER3->CC[this->id] = TimerModule::instance->getTimestamp() + this->duration;
-	    NRF_TIMER3->INTENSET |= 1 << (16+this->id);
-	    NVIC_ClearPendingIRQ(TIMER3_IRQn);
-	    NVIC_EnableIRQ(TIMER3_IRQn);
-		}
+    if (this->base == 4) {
+        NVIC_DisableIRQ(TIMER4_IRQn);
+        NRF_TIMER4->CC[this->id] = timestamp + duration;
+        NRF_TIMER4->INTENSET |= 1 << (16+this->id);
+        NVIC_ClearPendingIRQ(TIMER4_IRQn);
+        NVIC_EnableIRQ(TIMER4_IRQn);
+    } else if (this->base == 3) {
+        NVIC_DisableIRQ(TIMER3_IRQn);
+        NRF_TIMER3->CC[this->id] = timestamp + duration;
+        NRF_TIMER3->INTENSET |= 1 << (16+this->id);
+        NVIC_ClearPendingIRQ(TIMER3_IRQn);
+        NVIC_EnableIRQ(TIMER3_IRQn);
+    }
 }
 
 void Timer::stop() {

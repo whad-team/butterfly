@@ -1,9 +1,9 @@
-PROJECT_NAME     := injectable
+PROJECT_NAME     := butterfly
 TARGETS          := nrf52840_xxaa
 OUTPUT_DIRECTORY := build
 DIST_DIRECTORY 	 := dist
 NRFUTIL 		 := nrfutil
-SDK_ROOT		 := ../../.sdks/nRF5_SDK_17.1.0_ddde560/
+#SDK_ROOT		 := ../../.sdks/nRF5_SDK_17.1.0_ddde560/
 
 ifeq ($(PLATFORM),)
     PLATFORM = BOARD_PCA10059
@@ -14,7 +14,7 @@ ifeq ($(SERIAL_PORT),)
 endif
 
 
-SUPPORTED_PLATFORMS = BOARD_PCA10059 BOARD_MDK_DONGLE BOARD_MDK_CONNECTKIT BOARD_XIAO_NRF52840
+SUPPORTED_PLATFORMS = BOARD_PCA10059 BOARD_MDK_DONGLE BOARD_MDK_CONNECTKIT BOARD_XIAO_NRF52840 BOARD_CLUE
 
 ifeq ($(filter $(PLATFORM), $(SUPPORTED_PLATFORMS)),)
     $(error "PLATFORM not in $(SUPPORTED_PLATFORMS)")
@@ -57,6 +57,8 @@ ifeq ($(PLATFORM),BOARD_PCA10059)
 
 	SRC_FILES += $(SDK_ROOT)/components/libraries/timer/app_timer2.c
 	SRC_FILES += $(SDK_ROOT)/components/libraries/timer/drv_rtc.c
+	SRC_FILES += $(SDK_ROOT)/components/libraries/usbd/class/nrf_dfu_trigger/app_usbd_nrf_dfu_trigger.c
+	SRC_FILES += $(SDK_ROOT)/components/libraries/bootloader/dfu/nrf_dfu_trigger_usb.c
 endif
 
 ifeq ($(DUALMODE), "MASTER")
@@ -189,6 +191,39 @@ ifeq ($(PLATFORM),BOARD_MDK_CONNECTKIT)
 	SRC_FILES += $(SDK_ROOT)/components/libraries/timer/app_timer.c
 endif
 
+ifeq ($(PLATFORM),BOARD_CLUE)
+    LINKER_FILE := config/clue/clue.ld
+    CONF_DIR := config/clue
+
+	CFLAGS += $(OPT)
+	CFLAGS += -DBOARD_CUSTOM
+	CFLAGS += -DBOARD_CLUE
+	CFLAGS += -DUSBD_POWER_DETECTION=false
+	CFLAGS += -DFLOAT_ABI_HARD
+	CFLAGS += -DNRF52840_XXAA
+	CFLAGS += -DSWI_DISABLE0
+	CFLAGS += -mcpu=cortex-m4
+	CFLAGS += -mthumb -mabi=aapcs
+	CFLAGS += -Wall -Werror -Wno-array-bounds
+	CFLAGS += -mfloat-abi=hard -mfpu=fpv4-sp-d16
+	CFLAGS += -ffunction-sections -fdata-sections -fno-strict-aliasing
+	CFLAGS += -fno-builtin -fshort-enums
+
+	CXXFLAGS += $(OPT)
+
+	ASMFLAGS += -g3
+	ASMFLAGS += -mcpu=cortex-m4
+	ASMFLAGS += -mthumb -mabi=aapcs
+	ASMFLAGS += -mfloat-abi=hard -mfpu=fpv4-sp-d16
+	ASMFLAGS += -DBOARD_CUSTOM
+	ASMFLAGS += -DBOARD_CLUE
+	ASMFLAGS += -DFLOAT_ABI_HARD
+	ASMFLAGS += -DNRF52840_XXAA
+	ASMFLAGS += -DSWI_DISABLE0
+
+	SRC_FILES += $(SDK_ROOT)/components/libraries/timer/app_timer.c
+endif
+
 
 PROJ_DIR := src
 WHAD_DIR := whad-lib
@@ -226,6 +261,12 @@ SRC_FILES += \
 	$(SDK_ROOT)/components/libraries/cli/uart/nrf_cli_uart.c \
 	$(SDK_ROOT)/external/fprintf/nrf_fprintf.c \
 	$(SDK_ROOT)/external/fprintf/nrf_fprintf_format.c \
+	$(SDK_ROOT)/external/mbedtls/library/ccm.c \
+    $(SDK_ROOT)/external/mbedtls/library/aes.c \
+    $(SDK_ROOT)/external/mbedtls/library/cipher.c \
+    $(SDK_ROOT)/external/mbedtls/library/cipher_wrap.c \
+    $(SDK_ROOT)/external/mbedtls/library/platform.c \
+    $(SDK_ROOT)/external/mbedtls/library/platform_util.c\
 	$(SDK_ROOT)/components/libraries/memobj/nrf_memobj.c \
 	$(SDK_ROOT)/components/libraries/pwr_mgmt/nrf_pwr_mgmt.c \
 	$(SDK_ROOT)/components/libraries/queue/nrf_queue.c \
@@ -261,6 +302,9 @@ SRC_FILES += \
 	$(PROJ_DIR)/sequences/sequence.cpp \
 	$(PROJ_DIR)/sequences/sequenceModule.cpp \
 	$(PROJ_DIR)/radio.cpp \
+	$(PROJ_DIR)/tsch/link.cpp \
+	$(PROJ_DIR)/tsch/superframe.cpp \
+	$(PROJ_DIR)/tsch/network.cpp \
 	$(PROJ_DIR)/controller.cpp \
 	$(PROJ_DIR)/packet.cpp \
 
@@ -287,10 +331,11 @@ WHAD_SRC := $(wildcard $(WHAD_DIR)/nanopb/*.c) \
 	$(wildcard $(WHAD_DIR)/src/cpp/generic/*.cpp)
 SRC_FILES += $(WHAD_SRC)
 
-
 # Include folders common to all targets
 INC_FOLDERS += \
 	$(SDK_ROOT)/components \
+	$(PROJ_DIR)/mbed \
+	$(PROJ_DIR)/controllers \
 	$(SDK_ROOT)/components/libraries/cli \
 	$(SDK_ROOT)/modules/nrfx/mdk \
 	$(SDK_ROOT)/components/libraries/scheduler \
@@ -303,6 +348,7 @@ INC_FOLDERS += \
 	$(SDK_ROOT)/components/libraries/timer \
 	$(SDK_ROOT)/components/libraries/util \
 	$(SDK_ROOT)/components/libraries/bsp \
+	$(SDK_ROOT)/components/libraries/block_dev \
 	$(PROJ_DIR) \
 	$(CONF_DIR) \
 	config/common \
@@ -331,10 +377,15 @@ INC_FOLDERS += \
 	$(SDK_ROOT)/external/fnmatch \
 	$(SDK_ROOT)/integration/nrfx \
 	$(SDK_ROOT)/external/utf_converter \
+	$(SDK_ROOT)/external/mbedtls/include\
 	$(SDK_ROOT)/modules/nrfx/drivers/include \
 	$(SDK_ROOT)/modules/nrfx/hal \
 	$(SDK_ROOT)/external/fprintf \
 	$(SDK_ROOT)/components/libraries/log/src \
+	$(SDK_ROOT)/components/libraries/bootloader/dfu \
+	$(SDK_ROOT)/components/libraries/usbd/class/nrf_dfu_trigger \
+
+
 
 # WHAD Lib
 INC_FOLDERS += \
@@ -369,6 +420,7 @@ LDFLAGS += --specs=nano.specs
 
 nrf52840_xxaa: CFLAGS += -D__HEAP_SIZE=8192
 nrf52840_xxaa: CFLAGS += -D__STACK_SIZE=8192
+nrf52840_xxaa: CFLAGS += -DMBEDTLS_CONFIG_FILE='"mbedtls_config_dot15d4.h"'
 nrf52840_xxaa: ASMFLAGS += -D__HEAP_SIZE=8192
 nrf52840_xxaa: ASMFLAGS += -D__STACK_SIZE=8192
 
@@ -403,6 +455,11 @@ ifeq ($(PLATFORM),BOARD_MDK_CONNECTKIT)
 	cp $(OUTPUT_DIRECTORY)/nrf52840_xxaa.hex $(DIST_DIRECTORY)/butterfly-mdk-connectkit.hex
 	python3 $(CONF_DIR)/uf2conv.py $(DIST_DIRECTORY)/butterfly-mdk-connectkit.hex -c -f 0xADA52840 -o $(DIST_DIRECTORY)/butterfly-mdk-connectkit-fwupgrade.uf2
 endif
+ifeq ($(PLATFORM),BOARD_CLUE)
+	mkdir -p $(DIST_DIRECTORY)
+	cp $(OUTPUT_DIRECTORY)/nrf52840_xxaa.hex $(DIST_DIRECTORY)/butterfly-clue.hex
+	python3 $(CONF_DIR)/uf2conv.py $(DIST_DIRECTORY)/butterfly-clue.hex -c -f 0x239a0029 -o $(DIST_DIRECTORY)/butterfly-clue-fwupgrade.uf2
+endif
 # Print all targets that can be built
 help:
 	@echo following targets are available:
@@ -421,6 +478,14 @@ $(foreach target, $(TARGETS), $(call define_target, $(target)))
 
 create_builddir:
 	mkdir -p build
+
+enter_dfu:
+ifeq ($(PLATFORM),BOARD_PCA10059)
+	@echo "Triggering USB trigger..."
+	python3 $(CONF_DIR)/trigger_dfu.py $(SERIAL_PORT)
+	@echo "Done :)"
+endif
+
 
 send: create_builddir
 ifeq ($(PLATFORM),BOARD_PCA10059)
@@ -448,6 +513,7 @@ ifneq ($(MDK_MOUNTPOINT),)
 	cp $(OUTPUT_DIRECTORY)/flash.uf2 $(MDK_MOUNTPOINT)
 	@echo "Done :)"
 endif
+
 ifeq ($(MDK_MOUNTPOINT),)
 	@echo "Mountpoint not detected, aborting ..."
 endif

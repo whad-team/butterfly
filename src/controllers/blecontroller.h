@@ -316,6 +316,8 @@ class BLEController : public Controller {
 	public:
 		static int channelToFrequency(int channel);
 
+		whad::ble::Phy getPhy();
+
 		BLEController(Radio *radio);
 		void start();
 		void stop();
