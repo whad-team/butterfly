@@ -3,7 +3,7 @@ TARGETS          := nrf52840_xxaa
 OUTPUT_DIRECTORY := build
 DIST_DIRECTORY 	 := dist
 NRFUTIL 		 := nrfutil
-SDK_ROOT		 := ../../.sdks/nRF5_SDK_17.1.0_ddde560/
+#SDK_ROOT		 := ../../.sdks/nRF5_SDK_17.1.0_ddde560/
 
 ifeq ($(PLATFORM),)
     PLATFORM = BOARD_PCA10059
@@ -57,6 +57,8 @@ ifeq ($(PLATFORM),BOARD_PCA10059)
 
 	SRC_FILES += $(SDK_ROOT)/components/libraries/timer/app_timer2.c
 	SRC_FILES += $(SDK_ROOT)/components/libraries/timer/drv_rtc.c
+	SRC_FILES += $(SDK_ROOT)/components/libraries/usbd/class/nrf_dfu_trigger/app_usbd_nrf_dfu_trigger.c
+	SRC_FILES += $(SDK_ROOT)/components/libraries/bootloader/dfu/nrf_dfu_trigger_usb.c
 endif
 
 ifeq ($(DUALMODE), "MASTER")
@@ -292,8 +294,6 @@ SRC_FILES += \
 	$(SDK_ROOT)/modules/nrfx/drivers/src/nrfx_spis.c \
 	$(SDK_ROOT)/components/libraries/bsp/bsp.c \
 	$(SDK_ROOT)/modules/nrfx/mdk/system_nrf52840.c \
-	$(SDK_ROOT)/components/libraries/usbd/class/nrf_dfu_trigger/app_usbd_nrf_dfu_trigger.c \
-	$(SDK_ROOT)/components/libraries/bootloader/dfu/nrf_dfu_trigger_usb.c \
 	$(PROJ_DIR)/led.cpp \
 	$(PROJ_DIR)/timer.cpp \
 	$(PROJ_DIR)/helpers.cpp \
