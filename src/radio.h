@@ -6,21 +6,11 @@
 #include "nrf_delay.h"
 #include "controller.h"
 #include "radio_defs.h"
-#include "desc.h"
 #include "helpers.h"
 
 #define MAX_PACKET_SIZE 257
 #define SCRATCHPAD_SIZE 273
-#define MAX_RX_DESCRIPTORS 30
-
 class Controller;
-
-enum class FilterMode {
-    Disabled,
-    RxOnly,
-    TxOnly,
-    RxTx
-};
 
 class Radio
 {
@@ -46,7 +36,6 @@ class Radio
 		Preamble preamble;
 		TxPower txPower;
 		bool rssi;
-        uint8_t last_rssi;
 		Whitening whitening;
 		uint8_t whiteningDataIv;
 		Phy phy;
@@ -90,15 +79,6 @@ class Radio
 		bool generateDataWhiteIvRegister();
 		bool generateCrcRegisters();
 
-        /* One-time PPI wiring for address-match-conditional auto-TX-after-RX,
-         * see armAddressMatchTX() (public, below) for the full explanation. */
-        void setupAddressMatchPPI();
-
-        /* Descriptors pool. */
-        radio_desc_t rxDescPool[MAX_RX_DESCRIPTORS];
-        unsigned int rxHead;
-        unsigned int rxTail;
-
 	public:
 		static Radio *instance;
 		uint32_t currentTimestamp;
@@ -106,32 +86,6 @@ class Radio
 		uint8_t tmpBuffer[MAX_PACKET_SIZE];
 		uint8_t rxBuffer[MAX_PACKET_SIZE];
 		uint8_t txBuffer[MAX_PACKET_SIZE];
-
-        /* RX queue management. */
-        radio_desc_t *rxDesc;
-        size_t countFreeRxDesc(void);
-        radio_desc_t *allocRxDesc(void);
-        radio_desc_t *lastRxDesc(void);
-        void freeLastRxDesc(void);
-
-        /* Device address matching status (when filter is enabled). */
-        bool addrMatch;
-        bool reportPdu;
-        bool switchToTx;
-        FilterMode filterMode;
-
-        /* TX buffer pending status. */
-        bool pendingTx;
-
-        /* Called from RADIO_IRQHandler (a free function, hence public) at
-         * every point where RX gets (re-)armed with no DMA transfer active -
-         * enable(), fastFrequencyChange(), after a non-matched reception,
-         * and after a TX completes - to decide whether a device address
-         * match on the *next* reception should redirect it to TX, entirely
-         * via PPI. See radio.cpp for the full explanation of why this can
-         * never be decided reactively (e.g. from the DEVMATCH IRQ, or from
-         * software in the END handler, which is too late) instead. */
-        void armAddressMatchTX();
 
 		Radio();
 
@@ -169,7 +123,7 @@ class Radio
 		bool setPrefixes(uint8_t a,uint8_t b,uint8_t c, uint8_t d, uint8_t e, uint8_t f);
 		bool setPrefixes(uint8_t a,uint8_t b,uint8_t c, uint8_t d, uint8_t e, uint8_t f, uint8_t g);
 
-		bool enableFilter(BLEAddress address, FilterMode mode);
+		bool enableFilter(BLEAddress address);
 		bool isFilterEnabled();
 		bool disableFilter();
 
@@ -194,16 +148,13 @@ class Radio
 		bool setTxPower(int txPower);
 
 		bool isAutoTXafterRXenabled();
-        bool mustSwitchToTx(void); 
 		bool enableAutoTXafterRX();
 		bool disableAutoTXafterRX();
 
-		bool updateTXBuffer(uint8_t *data, size_t size);
+		bool updateTXBuffer(uint8_t *data, uint8_t size);
 
 		bool isRssiEnabled();
 		bool enableRssi();
-        void setLastRssi(uint8_t rssi);
-        uint8_t getLastRssi(void);
 		bool disableRssi();
 
 		Phy getPhy();
@@ -258,35 +209,6 @@ class Radio
 		int getChannel();
 
 		bool send(uint8_t *data,int size, int frequency, uint8_t channel);
-
-        /**
-         * Event handlers
-         **/
-
-        void onDevMatchEvt();
-        void onDevMissEvt();
-        void onEnergyDetectionEvt();
-        void onRssiEvt();
-        void onPacketEvt();
-
-        bool hasPendingRx();
-        void processPendingRx();
-
-        /**
-         * Descriptors
-         **/
-
-        /* Ask radio for a new descriptor. */
-        radio_desc_t *allocateDesc(void);
-
-        /* Add descriptor to the free list. */
-        void freeDesc(radio_desc_t *p_desc);
-
-        /* Put a descriptor in a TX queue. */
-        bool pushTxQueue(radio_desc_t *p_descriptor);
-
-        /* Retrieve descriptor from RX queue. */
-        radio_desc_t popRxQueue(void);
 };
 
 #endif

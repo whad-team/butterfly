@@ -4,178 +4,23 @@
 // Global instance of Radio
 Radio* Radio::instance = NULL;
 
-static inline uint32_t enterCritical()
-{
-   uint32_t primask = __get_PRIMASK();
-    __disable_irq();
-    __DMB();
-    return primask;
-}
-
-static inline void exitCritical(uint32_t primask)
-{
-    __DMB();
-    __set_PRIMASK(primask);
-}
-
-/*
- * newlib-nano's malloc/free/realloc (used directly by BLEPacket/NanoPbMsg via
- * new/delete, and transitively by the WHAD message queue) are not reentrant:
- * nothing in this project defines __malloc_lock()/__malloc_unlock(), so they
- * default to no-ops. Controller code allocates from directly inside
- * RADIO_IRQHandler (via onReceive()), which can preempt a malloc/free already
- * in progress on the main loop or a timer callback and corrupt the heap.
- * These override newlib's weak hooks to serialize every allocation against
- * that IRQ, the same way enterCritical()/exitCritical() serialize descriptor
- * list access above.
- */
-extern "C" {
-    struct _reent;
-    static uint32_t s_malloc_primask;
-
-    void __malloc_lock(struct _reent *) {
-        s_malloc_primask = enterCritical();
-    }
-
-    void __malloc_unlock(struct _reent *) {
-        exitCritical(s_malloc_primask);
-    }
-}
-
-/*
- * PPI channels used to route TASKS_RXEN/TASKS_TXEN after a reception,
- * conditionally on whether RADIO->EVENTS_DEVMATCH fired for it, entirely in
- * hardware (see setupAddressMatchPPI()/armAddressMatchTX() below). This is
- * required, not just an alternative to a software decision: EVENTS_DISABLED
- * follows EVENTS_END essentially immediately via the hardware END_DISABLE
- * short, so deciding SHORTS reactively in software (in the END handler) can
- * lose that race. Deciding it as early as DEVMATCH gives comfortable margin,
- * but reacting to DEVMATCH with a CPU interrupt corrupts the in-flight
- * EasyDMA transfer on this chip (confirmed experimentally - see enable()'s
- * comment on why RADIO_INTENSET_DEVMATCH_Msk is deliberately never enabled).
- * PPI is the way to react that early with zero CPU/interrupt involvement.
- *
- * nRF52840 PPI channels 20-31 are pre-programmed/fixed-function (channels
- * 24-25 are already used by enableEncryption() above, wired to
- * RADIO->EVENTS_READY -> CCM->TASKS_KSGEN and RADIO->EVENTS_ADDRESS ->
- * CCM->TASKS_CRYPT); only channels 0-19 are freely programmable, and FORK is
- * only available on that range, so RADIO_PPI_CH_DEVMATCH (which needs it)
- * must come from there. Nothing else in this codebase currently uses PPI
- * channels 0-19 or groups 0-1.
- */
-#define RADIO_PPI_CH_DEVMATCH 0
-#define RADIO_PPI_CH_RXEN     1
-#define RADIO_PPI_CH_TXEN     2
-
 Radio::Radio() {
 	this->setProtocol(GENERIC_PROTOCOL);
 	this->ready = false;
 	this->state = NONE;
 	this->txPower = POS0_DBM;
 	this->rssi = false;
-    this->last_rssi = 0;
 	this->autoTXafterRXenabled = false;
 	this->controller = NULL;
 	this->interFrameSpacing = 0;
 	this->filterEnabled = false;
-    this->filterMode = FilterMode::Disabled;
-    this->reportPdu = true;
-    this->switchToTx = false;
-	this->matchingEnable = false;
-	this->matchingSize = 0;
 	this->jammingPatternsEnabled = false;
 	this->jammingPatternsCounter = 0;
 	this->jammingInterval = 0;
 	this->encryption = false;
-    this->fastRampUpTime = false;
-    this->addrMatch = false;
 
-    /* Initialize jamming patterns queue. */
 	this->initJammingPatternsQueue();
-
-    /* Update instance reference (pseudo-singleton). */
 	instance = this;
-
-    /* Initialize our RX queue. */
-    this->rxHead = this->rxTail = 0;
-    this->rxDesc = NULL;
-
-    /* No pending TX. */
-    this->pendingTx = false;
-
-    /* One-time PPI wiring for address-match-conditional auto-TX-after-RX.
-     * Only the static EEP/TEP/FORK/CHG-membership shape is set up here;
-     * which channels are actually enabled is managed dynamically by
-     * armAddressMatchTX(), called at every safe (no DMA in flight) point
-     * where RX gets (re-)armed. */
-    this->setupAddressMatchPPI();
-}
-
-void Radio::setupAddressMatchPPI() {
-    /* CH_RXEN/CH_TXEN: after any reception or transmission completes
-     * (EVENTS_DISABLED), go back to RX or switch to TX. Which of the two is
-     * actually wired to fire is entirely determined by CHG[1]/CHG[0]'s
-     * enable state (see below), never by directly touching these channels'
-     * own enable bit outside of that. */
-    NRF_PPI->CH[RADIO_PPI_CH_RXEN].EEP = (uint32_t)&NRF_RADIO->EVENTS_DISABLED;
-    NRF_PPI->CH[RADIO_PPI_CH_RXEN].TEP = (uint32_t)&NRF_RADIO->TASKS_RXEN;
-
-    NRF_PPI->CH[RADIO_PPI_CH_TXEN].EEP = (uint32_t)&NRF_RADIO->EVENTS_DISABLED;
-    NRF_PPI->CH[RADIO_PPI_CH_TXEN].TEP = (uint32_t)&NRF_RADIO->TASKS_TXEN;
-
-    /* CH_DEVMATCH: the instant a reception's device address matches (well
-     * before that reception's END/DISABLED), atomically flip which of the
-     * two channels above is enabled - main task enables the TX path's
-     * group, fork task disables the RX path's group. This is pure PPI
-     * routing: it never writes to a RADIO register, so unlike a direct
-     * SHORTS/PACKETPTR write from software, it's safe to fire mid-packet -
-     * and unlike the CPU taking an interrupt for the same event, it never
-     * touches the CPU/NVIC at all, so it can't disturb EasyDMA either. */
-    NRF_PPI->CH[RADIO_PPI_CH_DEVMATCH].EEP = (uint32_t)&NRF_RADIO->EVENTS_DEVMATCH;
-    NRF_PPI->CH[RADIO_PPI_CH_DEVMATCH].TEP = (uint32_t)&NRF_PPI->TASKS_CHG[0].EN;
-    NRF_PPI->FORK[RADIO_PPI_CH_DEVMATCH].TEP = (uint32_t)&NRF_PPI->TASKS_CHG[1].DIS;
-
-    NRF_PPI->CHG[0] = (1 << RADIO_PPI_CH_TXEN);   // "go TX" path
-    NRF_PPI->CHG[1] = (1 << RADIO_PPI_CH_RXEN);   // "go RX" path (default)
-
-    /* Establish the safe default (go RX, no pending match redirect) and
-     * leave the whole scheme disabled until armAddressMatchTX() actually
-     * wants it - see there for why. */
-    NRF_PPI->TASKS_CHG[1].EN = 1;
-    NRF_PPI->TASKS_CHG[0].DIS = 1;
-    NRF_PPI->CHENCLR = (1 << RADIO_PPI_CH_RXEN) | (1 << RADIO_PPI_CH_TXEN) | (1 << RADIO_PPI_CH_DEVMATCH);
-}
-
-void Radio::armAddressMatchTX() {
-    if (this->isFilterEnabled()) {
-        /* Filtering is active: RXEN/TXEN after this reception are routed
-         * entirely through PPI, not SHORTS - enable()/fastFrequencyChange()
-         * intentionally omit DISABLED_RXEN/DISABLED_TXEN from SHORTS
-         * whenever filtering is on, so there's no redundant/conflicting
-         * auto-chain fighting this one.
-         *
-         * Both writes below only ever run here, at a point with no DMA
-         * transfer in flight (mode entry, channel change, or after the
-         * previous reception/transmission has fully completed) - never
-         * reactively while a packet is being received. */
-        NRF_PPI->TASKS_CHG[1].EN = 1;
-        NRF_PPI->TASKS_CHG[0].DIS = 1;
-
-        /* Only let a match actually redirect us to TX if we truly have
-         * something queued to send; otherwise a match would route to
-         * TASKS_TXEN with PACKETPTR still pointing at the RX descriptor,
-         * transmitting garbage. */
-        if (this->isAutoTXafterRXenabled() && this->pendingTx) {
-            NRF_PPI->CHENSET = (1 << RADIO_PPI_CH_DEVMATCH);
-        } else {
-            NRF_PPI->CHENCLR = (1 << RADIO_PPI_CH_DEVMATCH);
-        }
-    } else {
-        /* No filter: every other protocol/mode relies on SHORTS's own
-         * DISABLED_RXEN/DISABLED_TXEN bits directly, as before. Keep this
-         * scheme fully disabled so it can never fire alongside them. */
-        NRF_PPI->CHENCLR = (1 << RADIO_PPI_CH_RXEN) | (1 << RADIO_PPI_CH_TXEN) | (1 << RADIO_PPI_CH_DEVMATCH);
-    }
 }
 
 bool Radio::enableEncryption(uint32_t encryptionData) {
@@ -465,16 +310,6 @@ bool Radio::disableRssi() {
 	return true;
 }
 
-/* TODO: No more user, to remove */
-void Radio::setLastRssi(uint8_t rssi) {
-    this->last_rssi = rssi;
-}
-
-/* TODO: No more user, to remove */
-uint8_t Radio::getLastRssi(void) {
-    return this->last_rssi;
-}
-
 Phy Radio::getPhy() {
 	return this->phy;
 }
@@ -617,10 +452,9 @@ bool Radio::setMode(RadioMode mode) {
 	return true;
 }
 
-bool Radio::enableFilter(BLEAddress address, FilterMode mode) {
+bool Radio::enableFilter(BLEAddress address) {
 	for (int i=0;i<6;i++) this->filter.bytes[i] = address.bytes[i];
 	this->filterEnabled = true;
-    this->filterMode = mode;
 	return true;
 }
 
@@ -631,7 +465,6 @@ bool Radio::isFilterEnabled() {
 bool Radio::disableFilter() {
 	for (int i=0;i<6;i++) this->filter.bytes[i] = 0;
 	this->filterEnabled = false;
-    this->filterMode = FilterMode::Disabled;
 	return true;
 }
 
@@ -733,27 +566,12 @@ bool Radio::disable() {
 		NVIC_ClearPendingIRQ(RADIO_IRQn);
 		NVIC_DisableIRQ(RADIO_IRQn);
 
-        /* Disable the address-match PPI routing before triggering DISABLE
-         * below: CH_RXEN/CH_TXEN both fire on EVENTS_DISABLED, so if left
-         * enabled they would immediately re-arm the radio (RXEN or TXEN)
-         * right after this explicit disable, defeating it. Must happen
-         * before TASKS_DISABLE, not after - the DISABLED event this
-         * triggers is exactly what those channels react to. */
-        NRF_PPI->CHENCLR = (1 << RADIO_PPI_CH_RXEN) | (1 << RADIO_PPI_CH_TXEN) | (1 << RADIO_PPI_CH_DEVMATCH);
-
 		NRF_RADIO->EVENTS_DISABLED = 0;
 		NRF_RADIO->TASKS_EDSTOP = 1;
 		NRF_RADIO->TASKS_DISABLE = 1;
 		while (NRF_RADIO->EVENTS_DISABLED == 0) {}
 		success = true;
-
-        /* Flush RX list. */
-        uint32_t primask = enterCritical();
-        this->rxHead = this->rxTail = 0;
-        exitCritical(primask);
 	}
-    
-
 	return success;
 }
 bool Radio::generateTxPowerRegister() {
@@ -1206,106 +1024,40 @@ bool Radio::generateCrcRegisters() {
 	return success;
 }
 
-
-/**
- * Re-configure radio to use a different frequency and IV as fast as possible.
- */
-
 bool Radio::fastFrequencyChange(int frequency,uint8_t iv) {
-    /* Switch radio into frequency change mode. */
+	/* Go listening on the new channel. */
 
-    /* Disable radio interrupts. */
-    NVIC_DisableIRQ(RADIO_IRQn);
-
-    /* 
-     * Disable DISABLED->TXEN and DISABLED->RXEN shorts to force
-     * radio to go in idle mode once disabled instead of enabling
-     * TX or RX modes.
-     */
-    NRF_RADIO->SHORTS &= ~(RADIO_SHORTS_DISABLED_TXEN_Msk | RADIO_SHORTS_DISABLED_RXEN_Msk);
-
-    /* Same reasoning as SHORTS above, for the PPI-based routing: CH_RXEN/
-     * CH_TXEN both fire on EVENTS_DISABLED, so leaving them enabled here
-     * would immediately re-arm RX/TX on the OLD frequency the instant
-     * TASKS_DISABLE completes below, before FREQUENCY gets updated further
-     * down. armAddressMatchTX() re-establishes the right state afterwards. */
-    NRF_PPI->CHENCLR = (1 << RADIO_PPI_CH_RXEN) | (1 << RADIO_PPI_CH_TXEN) | (1 << RADIO_PPI_CH_DEVMATCH);
-
-    /* Disable radio, block until radio is disabled. */
-    NRF_RADIO->EVENTS_DISABLED = 0;
+	NVIC_DisableIRQ(RADIO_IRQn);
+	NRF_RADIO->EVENTS_DISABLED = 0;
 	NRF_RADIO->TASKS_DISABLE = 1;
 	while (NRF_RADIO->EVENTS_DISABLED == 0);
 
-    /* Change PACKETPTR to current RX descriptor. */
-    if (this->rxDesc == NULL) {
-        this->rxDesc = allocRxDesc();
-        if (this->rxDesc == NULL) return false;
-    }
-    
-    NRF_RADIO->PACKETPTR = (uint32_t)(this->rxDesc->payload);
-
-    /* Radio is disabled and not in RX or TX state, change frequency. */
 	NRF_RADIO->FREQUENCY = frequency;
 	this->frequency = frequency;
 	NRF_RADIO->DATAWHITEIV = iv;
 	this->whiteningDataIv = iv;
 
-	/*
-     * Re-configure the shorts, including DISABLED->RXEN, based on current
-     * radio configuration. As in enable(), DISABLED_RXEN is only wired
-     * directly here when there is no address filter; with a filter active,
-     * DAB/DAP/DACNF (set by enable() and untouched by this function) are
-     * still in effect across this channel change, so RXEN/TXEN routing
-     * after the next reception must keep going through PPI instead (see
-     * armAddressMatchTX()) rather than being decided reactively at
-     * DEVMATCH time or too late in the END handler.
-     */
-    NRF_RADIO->SHORTS = RADIO_SHORTS_READY_START_Msk | RADIO_SHORTS_END_DISABLE_Msk;
-    if (!this->isFilterEnabled()) {
-        NRF_RADIO->SHORTS |= RADIO_SHORTS_DISABLED_RXEN_Msk;
-    }
-    this->armAddressMatchTX();
-
-    /* Configure short for RSSI measurement if required. */
-    if (this->rssi) {
-        NRF_RADIO->SHORTS |= RADIO_SHORTS_ADDRESS_RSSISTART_Msk;
-    }
-
-    /* If matching is enabled, configure BCC, add short for ADDRESS->BCSTART and enable BCMATCH interrupt. */
-    if (this->isMatchingEnabled()) {
-        NRF_RADIO->BCC = this->matchingSize;
-        NRF_RADIO->SHORTS |= RADIO_SHORTS_ADDRESS_BCSTART_Msk;
-        NRF_RADIO->INTENSET |= 1 << 10; // enable BCMATCH event
-    }
-
-    /* Clear events. */
-    NRF_RADIO->EVENTS_READY = 0;
-	NRF_RADIO->EVENTS_END = 0;
-    NRF_RADIO->EVENTS_RSSIEND = 0;
-
-    /* Clear pending radio interrupts and enable interrupts again. */
 	NVIC_ClearPendingIRQ(RADIO_IRQn);
 	NVIC_EnableIRQ(RADIO_IRQn);
 
-	/* Put radio in reception mode and let our IRQ handler process packets. */
-    NRF_RADIO->TASKS_RXEN = 1;
+	// enable receiver
+	NRF_RADIO->SHORTS = RADIO_SHORTS_READY_START_Msk | RADIO_SHORTS_END_DISABLE_Msk | (this->autoTXafterRXenabled ? RADIO_SHORTS_DISABLED_TXEN_Msk : RADIO_SHORTS_DISABLED_RXEN_Msk);
 
-    /* Put radio state back to RX (frequency change successfully performed). */
-    this->state = RX;
+	// enable receiver (once enabled, it will listen)
+	NRF_RADIO->EVENTS_READY = 0;
+	NRF_RADIO->EVENTS_END = 0;
+	NRF_RADIO->TASKS_RXEN = 1;
 	return true;
 }
-
 bool Radio::enable() {
 	bool success = true;
-	//this->disable();
-    this->reportPdu = true;
+	this->disable();
 
-    /* Wait for HFCLK to be started. */
+
 	NRF_CLOCK->EVENTS_HFCLKSTARTED = 0;
 	NRF_CLOCK->TASKS_HFCLKSTART = 1;
 	while (NRF_CLOCK->EVENTS_HFCLKSTARTED == 0);
 
-    /* Configure nRF registers based on current settings. */
 	success = this->generateTxPowerRegister();
 	if (success) success = this->generateModeRegister();
 	if (success) success = this->generateModeCnf0Register();
@@ -1318,22 +1070,8 @@ bool Radio::enable() {
 
 
 	if (success) {
-        /* Configure TIFS register. */
 		NRF_RADIO->TIFS = this->interFrameSpacing;
-
-        /* Prepare a RX descriptor and configure radio to use it. */
-        if (this->rxDesc == NULL) {
-            this->rxDesc = allocRxDesc();
-        }
-        if (this->rxDesc != NULL) {
-            /* Mark descriptor as pending and insert it into our RX queue. */
-            this->rxDesc->state = DESC_PENDING;
-
-            /* Set PACKETPTR to this descriptor's payload. */
-            NRF_RADIO->PACKETPTR = (uint32_t)(this->rxDesc->payload);
-        }
-
-		//NRF_RADIO->PACKETPTR = (uint32_t)(this->rxBuffer);
+		NRF_RADIO->PACKETPTR = (uint32_t)(this->rxBuffer);
 		if (this->encryption) {
 			NRF_RADIO->PACKETPTR = (uint32_t)(this->tmpBuffer);
 			NRF_CCM->INPTR = (uint32_t)(this->tmpBuffer);
@@ -1350,29 +1088,11 @@ bool Radio::enable() {
 		// TODO: update the INPTR and OUTPTR
 		}
 		if (this->mode == MODE_NORMAL) {
-
-            /* Ask for END, CRCOK, CRCERROR and DISABLE events only. */
-			NRF_RADIO->INTENSET = RADIO_INTENSET_END_Msk /* | RADIO_INTENSET_CRCOK_Msk | RADIO_INTENSET_CRCERROR_Msk*/ | RADIO_INTENSET_TXREADY_Msk;
-
 			if (this->isFilterEnabled()) {
 
 				NRF_RADIO->EVENTS_DEVMISS = 0;
 				NRF_RADIO->EVENTS_DEVMATCH = 0;
 
-				/* Deliberately NOT enabling RADIO_INTENSET_DEVMATCH_Msk: taking
-				 * a CPU interrupt for DEVMATCH while a reception can still be
-				 * in progress corrupts the in-flight EasyDMA transfer on this
-				 * chip, regardless of what the handler does in response (this
-				 * was confirmed experimentally - disabling the interrupt while
-				 * forcing the match decision in software made the corruption
-				 * disappear entirely). The comparator still sets
-				 * EVENTS_DEVMATCH/EVENTS_DEVMISS on its own either way, so we
-				 * just read that flag later, after the reception has fully
-				 * completed (see the END handler in RADIO_IRQHandler) instead
-				 * of reacting to it via an interrupt. */
-
-				/* Match either address type (random or public) against the
-				 * same target address, using both device address slots. */
 				NRF_RADIO->DAB[0] = ((uint32_t)(this->filter.bytes[2] << 24) |
 				(uint32_t)(this->filter.bytes[3] << 16) |
 				(uint32_t)(this->filter.bytes[4] << 8) |
@@ -1394,46 +1114,24 @@ bool Radio::enable() {
 				NRF_RADIO->DACNF = 0;
 			}
 
-
-            /* Clear and enable interrupts. */
+			NRF_RADIO->INTENSET = 0x00000008;
 			NVIC_ClearPendingIRQ(RADIO_IRQn);
 			NVIC_EnableIRQ(RADIO_IRQn);
 
-            /* Configure shorts for continuous RX (or TX after a matched RX).
-             * DISABLED_RXEN is only wired here directly when there is no
-             * address filter: with a filter active, RXEN/TXEN after this
-             * reception are routed entirely through PPI instead (see
-             * armAddressMatchTX()), since deciding this reactively - whether
-             * from the DEVMATCH IRQ (corrupts the in-flight EasyDMA transfer)
-             * or from software in the END handler (loses the race against
-             * the hardware's own END_DISABLE auto-chain) - doesn't work. */
-            NRF_RADIO->SHORTS = RADIO_SHORTS_READY_START_Msk | RADIO_SHORTS_END_DISABLE_Msk;
-            if (!this->isFilterEnabled()) {
-                NRF_RADIO->SHORTS |= RADIO_SHORTS_DISABLED_RXEN_Msk;
-            }
-            this->armAddressMatchTX();
-
-            /* If RSSI measurement is required, configure the ADDRESS->RSSISTART short. */
+			NRF_RADIO->SHORTS = RADIO_SHORTS_READY_START_Msk | RADIO_SHORTS_END_DISABLE_Msk | (this->autoTXafterRXenabled ? RADIO_SHORTS_DISABLED_TXEN_Msk : RADIO_SHORTS_DISABLED_RXEN_Msk);
 			if (this->rssi) {
 				NRF_RADIO->SHORTS |= RADIO_SHORTS_ADDRESS_RSSISTART_Msk;
 			}
 
-            /* If matching is enabled, configure BCC, add short for ADDRESS->BCSTART and enable BCMATCH interrupt. */
 			if (this->isMatchingEnabled()) {
 				NRF_RADIO->BCC = this->matchingSize;
 				NRF_RADIO->SHORTS |= RADIO_SHORTS_ADDRESS_BCSTART_Msk;
 				NRF_RADIO->INTENSET |= 1 << 10; // enable BCMATCH event
 			}
-
-            /* Reset END and READY events. */
 			NRF_RADIO->EVENTS_END = 0;
 			NRF_RADIO->EVENTS_READY = 0;
-            NRF_RADIO->EVENTS_CRCOK = 0;
-            NRF_RADIO->EVENTS_CRCERROR = 0;
-            NRF_RADIO->EVENTS_TXREADY = 0;
 			NRF_RADIO->TASKS_RXEN = 1;
 
-            /* State is RX by default. */
 			this->state = RX;
 
 		}
@@ -1476,19 +1174,10 @@ bool Radio::reload() {
 	return this->enable();
 }
 
-bool Radio::updateTXBuffer(uint8_t *data, size_t size) {
-    /* Descriptor size cannot exceed MAX_PAYLOAD_SIZE. */
-    if (size > MAX_PAYLOAD_SIZE) {
-        size = MAX_PAYLOAD_SIZE;
-    }
-
-    /* Update our TX buffer with the provided data. */
-    memcpy(this->txBuffer, data, size);
-
-    /* Pending TX buffer to transmit. */
-    this->pendingTx = true;
-
-    /* Success ! */
+bool Radio::updateTXBuffer(uint8_t *data, uint8_t size) {
+	for (int i=0;i<size;i++) {
+		this->txBuffer[i] = data[i];
+	}
 	return true;
 }
 
@@ -1497,8 +1186,7 @@ int Radio::getMatchingSize() {
 }
 
 bool Radio::send(uint8_t *data,int size,int frequency, uint8_t channel) {
-	bsp_board_led_invert(0);
-    NVIC_DisableIRQ(RADIO_IRQn);
+	NVIC_DisableIRQ(RADIO_IRQn);
 	NRF_RADIO->SHORTS = 0;
 	NRF_RADIO->EVENTS_DISABLED = 0;
 	NRF_RADIO->TASKS_DISABLE = 1;
@@ -1510,13 +1198,10 @@ bool Radio::send(uint8_t *data,int size,int frequency, uint8_t channel) {
 	}
 	NRF_RADIO->FREQUENCY = frequency;
 	NRF_RADIO->DATAWHITEIV = channel;
-
-    /* We need to set our PACKETPTR to the provided buffer's address. */
 	NRF_RADIO->PACKETPTR = (uint32_t)data;
 
 	if (this->encryption) {
-		memcpy(this->tmpBuffer, data, size);
-		NRF_RADIO->PACKETPTR = (uint32_t)(this->txBuffer);
+		NRF_RADIO->PACKETPTR = (uint32_t)(this->tmpBuffer);
 		NRF_CCM->INPTR = (uint32_t)(this->tmpBuffer);
 		NRF_CCM->OUTPTR = (uint32_t)(this->txBuffer);
 		NRF_CCM->MODE = (CCM_MODE_MODE_Encryption << CCM_MODE_MODE_Pos) |
@@ -1536,46 +1221,32 @@ bool Radio::send(uint8_t *data,int size,int frequency, uint8_t channel) {
 	NRF_RADIO->EVENTS_READY = 0;
 	NRF_RADIO->EVENTS_END = 0;
 	NRF_RADIO->TASKS_TXEN = 1;
-    return false;
+
+	return false;
 }
 
 static uint8_t jamBuffer[] = {0x00,0xFF,0xFF,0xFF,0xFF,0xFF,0xFF,0xFF};
 extern "C" void RADIO_IRQHandler(void) {
-    /**
-     * Process DEVMATCH event. This event is triggered when filtering is enabled
-     * and when the first 48-bit of a packet's payload match one of our configured
-     * 48-bit Bluetooth Device address.
-     *
-     * This happens when filtering mode is set to any value but `FilterMode::Disabled`.
-     **/
-    if (NRF_RADIO->EVENTS_DEVMATCH == 1) {
-        /* Forward to event handler. */
-        Radio::instance->onDevMatchEvt();
 
-        /* Ack event. */
-        NRF_RADIO->EVENTS_DEVMATCH = 0;
-    }
-
-    /**
-     * Process DEVMISS event. This event is triggered when filtering is enabled but
-     * the current received payload's first 48-bit value does not match one of our
-     * configured 48-bit addresses.
-     **/
-    if (NRF_RADIO->EVENTS_DEVMISS == 1) {
-        /* Forward to event handler. */
-        Radio::instance->onDevMissEvt();
-
-        /* Ack event. */
-        NRF_RADIO->EVENTS_DEVMISS = 0;
-    }
-
-    /* Process READY event (should not be triggered, not enabled by default). */
+		if (Radio::instance->isFilterEnabled()) {
+			if (NRF_RADIO->EVENTS_DEVMATCH == 1) {
+				NRF_RADIO->EVENTS_DEVMATCH = 0;
+			}
+			if (NRF_RADIO->EVENTS_DEVMISS == 1) {
+				NRF_RADIO->EVENTS_DEVMISS = 0;
+				Radio::instance->reload();
+				return;
+			}
+			else {
+				NRF_RADIO->EVENTS_DEVMISS = 0;
+				NRF_RADIO->EVENTS_DEVMATCH = 0;
+			}
+		}
 	if (NRF_RADIO->EVENTS_READY) {
 		NRF_RADIO->EVENTS_READY = 0;
 		NRF_RADIO->TASKS_START = 1;
 	}
 
-    /* Process BCMATCH (enabled when filter is enabled). */
 	if (NRF_RADIO->EVENTS_BCMATCH) {
 		NRF_RADIO->EVENTS_BCMATCH = 0;
 		if (Radio::instance->getMode() == MODE_NORMAL) {
@@ -1583,514 +1254,182 @@ extern "C" void RADIO_IRQHandler(void) {
 			controller->onMatch(Radio::instance->rxBuffer, Radio::instance->getMatchingSize());
 			NRF_RADIO->TASKS_BCSTOP = 1;
 		}
+		/*
+		else if (Radio::instance->getMode() == MODE_JAMMER) {
+			bsp_board_led_invert(0);
+			if (Radio::instance->checkJammingPatterns(Radio::instance->rxBuffer,Radio::instance->getJammingPatternsCounter()/8)) {
+				NRF_RADIO->TASKS_STOP = 1;
+				Radio::instance->reload();
+			}
+		}*/
 	}
-	
-    /* Process EDEND interrupt. */
-    if (NRF_RADIO->EVENTS_EDEND) {
-        /* Forward to event handler. */
-        Radio::instance->onEnergyDetectionEvt();
-
-        /* Ack event and restart energy detection measurements. */
+	if (NRF_RADIO->EVENTS_EDEND) {
+		uint8_t sample = NRF_RADIO->EDSAMPLE;
 		NRF_RADIO->EVENTS_EDEND = 0;
+		NRF_TIMER4->TASKS_CAPTURE[5] = 1UL;
+		uint32_t now = NRF_TIMER4->CC[5];
+
+		Controller *controller = Radio::instance->getController();
+		controller->onEnergyDetection(now, sample);
 		NRF_RADIO->TASKS_EDSTART = 1;
+
 	}
+	if (NRF_RADIO->EVENTS_END) {
+		NRF_RADIO->EVENTS_END = 0;
+		if (NRF_CCM->MICSTATUS == 1) {
+			bsp_board_led_on(0);
+			bsp_board_led_on(1);
+		}
 
-    /* Process RSSI measure event (disabled by default). */
-    if (NRF_RADIO->EVENTS_RSSIEND) {
-        /* Forward to event handler. */
-        Radio::instance->onRssiEvt();
+		/*
+		if (Radio::instance->isFilterEnabled() && Radio::instance->getState() == RX) {
+			if (NRF_RADIO->EVENTS_DEVMATCH == 0) {
+				NRF_RADIO->TASKS_START = 1;
+				NRF_RADIO->EVENTS_DEVMATCH = 0;
+				NRF_RADIO->EVENTS_DEVMISS = 0;
 
-        /* Enable RSSI measurement again (triggered by shorts). */
-        NRF_RADIO->EVENTS_RSSIEND = 0;
-    }
+				Radio::instance->reload();
+			}
+			else {
+				bsp_board_led_invert(0);
+				bsp_board_led_invert(1);
+				NRF_RADIO->EVENTS_DEVMATCH = 0;
+				NRF_RADIO->EVENTS_DEVMISS = 0;
+			}
+		}
+		else {
+			NRF_RADIO->EVENTS_DEVMATCH = 0;
+			NRF_RADIO->EVENTS_DEVMISS = 0;
+		}*/
+		//NRF_RADIO->TASKS_BCSTART = 1;
+		NRF_TIMER4->TASKS_CAPTURE[5] = 1UL;
+		uint32_t now = NRF_TIMER4->CC[5];
 
-    if (NRF_RADIO->EVENTS_TXREADY) {
-        /* TX is in progress, disable the DISABLED->TXEN short and prepare PACKETPTR for the next RX. */
-        NRF_RADIO->SHORTS = RADIO_SHORTS_READY_START_Msk | RADIO_SHORTS_END_DISABLE_Msk | RADIO_SHORTS_DISABLED_RXEN_Msk;        
+		Controller *controller = Radio::instance->getController();
+		if (controller != NULL) {
+			if (Radio::instance->getMode() == MODE_NORMAL) {
+				if (Radio::instance->getState() == TX) {
+					//LedManager::instance->toggle(LED1);
+					NRF_RADIO->PACKETPTR = (uint32_t)Radio::instance->rxBuffer;
+					Radio::instance->setState(RX);
+				}
+				else if (Radio::instance->getState() == RX) {
 
-        /* Check if we need to remove or not the DISABLED_TXEN short. */
-        NRF_RADIO->EVENTS_TXREADY = 0;
-    }
+					uint8_t bufferSize = 0;
+					if (Radio::instance->getPhy() == DOT15D4_NATIVE)  {
+						bufferSize = 128;
+					}
+					else {
+						if (Radio::instance->getHeader().s0 != 0) {
+							bufferSize += 1;
+						}
+						if (Radio::instance->getHeader().s1 != 0) {
+							bufferSize += 1;
+						}
+						if (Radio::instance->getHeader().length != 0) {
+							bufferSize += 1+(Radio::instance->getHeader().s0 == 0 ? Radio::instance->rxBuffer[0] : Radio::instance->rxBuffer[1]);
+						}
+						else {
+							bufferSize += Radio::instance->getPayloadLength();
+						}
+					}
+					if (bufferSize <= 2+Radio::instance->getPayloadLength()) {
+						uint8_t *buffer = (uint8_t *)malloc(sizeof(uint8_t)*bufferSize);
+						memcpy(buffer,Radio::instance->rxBuffer,bufferSize);
 
-    /**
-     * Process an END event that indicates we successfully received a payload.
-     * `Radio::onPacketEvt()` is in charge of handling such event and processes
-     * the received payload. It also configures the radio's next RX or TX event
-     * based on the current configuration.
-     **/
-    if (NRF_RADIO->EVENTS_END) {
-        /* Ack event. */
-        NRF_RADIO->EVENTS_END = 0;
+						/*
+						 * Temporary fix: with auto-TX after RX, the END->DISABLE->TXEN shorts
+						 * already started the TX ramp-up in hardware, and PACKETPTR is latched
+						 * on START (~T_IFS after END). If onReceive() takes too long, the radio
+						 * transmits rxBuffer (echoing the received PDU). Point PACKETPTR to
+						 * txBuffer right away; the block after onReceive() is left unchanged.
+						 *
+						 * autoTX records whether the hardware is really heading to TX right now,
+						 * i.e. whether the DISABLED->TXEN short was active when this reception
+						 * ended.
+						 *
+						 * Note (issue #38, to review): the software flag isAutoTXafterRXenabled()
+						 * is not enough. After our TX, the shorts are set to DISABLED->RXEN and
+						 * the TX branch does not restore DISABLED->TXEN (only fastFrequencyChange()
+						 * does, at the next hop). If the central sends a second PDU within the
+						 * same connection event, the radio goes back to RX without replying;
+						 * trusting the software flag here would then point PACKETPTR to txBuffer
+						 * and set state=TX while receiving, so the next received PDU lands in
+						 * txBuffer and gets echoed back. Current limitation: one RX/TX exchange
+						 * per connection event (the central retransmits at the next event).
+						 */
+						bool autoTX = (NRF_RADIO->SHORTS & RADIO_SHORTS_DISABLED_TXEN_Msk) != 0;
+						if (autoTX) {
+							NRF_RADIO->PACKETPTR = (uint32_t)(Radio::instance->txBuffer);
+						}
 
-        Radio::instance->onPacketEvt();
+						CrcValue crcValue;
+						crcValue.validity = UNKNOWN_CRC;
+						uint8_t rssi = 0x00;
+						if (Radio::instance->getCrc() == HARDWARE_CRC) {
+							crcValue.validity = (NRF_RADIO->CRCSTATUS == 1 ? VALID_CRC : INVALID_CRC);
+							crcValue.value = NRF_RADIO->RXCRC;
+						}
+						if (Radio::instance->isRssiEnabled()) {
+							rssi = NRF_RADIO->RSSISAMPLE;
+						}
+						Phy p = Radio::instance->getPhy();
+
+						Radio::instance->currentTimestamp = now - (Radio::instance->getPreamble().size+bufferSize)  * 4 * (p == BLE_2MBITS || p == ESB_2MBITS ? 1 : 2) - 100;
+						controller->onReceive(Radio::instance->currentTimestamp,bufferSize,buffer,crcValue, rssi);
+
+						free(buffer);
+
+						/*
+						 * Only switch to TX if the hardware was heading to TX when this reception
+						 * ended (see autoTX above) and auto-TX is still enabled after onReceive().
+						 * If the controller enabled it during onReceive(), it also called reload(),
+                         * which restarted RX with PACKETPTR=rxBuffer and state=RX: forcing
+                         * PACKETPTR=txBuffer/state=TX here would make the next received PDU overwrite
+                         * txBuffer and be echoed back.
+						 */
+						if (autoTX && Radio::instance->isAutoTXafterRXenabled()) {
+							NRF_RADIO->SHORTS = RADIO_SHORTS_READY_START_Msk | RADIO_SHORTS_END_DISABLE_Msk | RADIO_SHORTS_DISABLED_RXEN_Msk;
+							NRF_RADIO->PACKETPTR = (uint32_t)(Radio::instance->txBuffer);
+							Radio::instance->setState(TX);
+						}
+
+						if (Radio::instance->isRssiEnabled()) {
+							NRF_RADIO->SHORTS |= RADIO_SHORTS_ADDRESS_RSSISTART_Msk;
+						}
+						if (Radio::instance->isMatchingEnabled()) {
+							NRF_RADIO->INTENSET |= 1 << 10; // enable BCMATCH event
+							NRF_RADIO->SHORTS |= RADIO_SHORTS_ADDRESS_BCSTART_Msk;
+						}
+
+					}
+				}
+			}
+			else if (Radio::instance->getMode() == MODE_JAMMER) {
+				if (Radio::instance->getState() == JAM_RX) {
+					NRF_RADIO->PACKETPTR = (uint32_t)jamBuffer;
+					NRF_RADIO->SHORTS = RADIO_SHORTS_READY_START_Msk | RADIO_SHORTS_END_DISABLE_Msk | RADIO_SHORTS_DISABLED_RXEN_Msk | RADIO_SHORTS_ADDRESS_BCSTART_Msk;
+					Radio::instance->setState(JAM_TX);
+
+				}
+				else if (Radio::instance->getState() == JAM_TX) {
+					NRF_RADIO->PACKETPTR = (uint32_t)Radio::instance->rxBuffer;
+					uint32_t jammingInterval = Radio::instance->getJammingInterval();
+					if (jammingInterval == 0) {
+							NRF_RADIO->SHORTS = RADIO_SHORTS_READY_START_Msk | RADIO_SHORTS_END_DISABLE_Msk | RADIO_SHORTS_DISABLED_TXEN_Msk | RADIO_SHORTS_ADDRESS_BCSTART_Msk;
+							Radio::instance->setState(JAM_RX);
+							controller->onJam(now);
+					}
+					else {
+						NRF_RADIO->SHORTS = 0;
+						nrf_delay_us(jammingInterval);
+						controller->onJam(now);
+						Radio::instance->reload();
+					}
+
+				}
+			}
+		}
+		NRF_RADIO->TASKS_START = 1;
 	}
 }
-
-/**
- * RX FIFO management.
- *
- * This is a basic pre-allocated FIFO used to store up to MAX_RX_DESCRIPTORS
- * RX descriptors (payload + metadata) in a form of a ring buffer.
- *
- * Our FIFO is a simple array of `radio_desc_t` structures and we track its
- * head and tail with `rxHead` and `rxTail`. When `rxHead` and `rxTail` are
- * equal, the FIFO is empty. 
- *
- * When we allocate a descriptor, we simply increments `rxHead` (moving forward)
- * and return the address of the corresponding descriptor. If `rxHead` is just
- * behind `rxTail`, the FIFO is full and allocation fails. The allocated descriptor
- * is then passed to the radio and used to receive a payload.
- *
- * Once a payload has been written into the allocated descriptor and processed,
- * we "free" it by incrementing `rxTail`.
- *
- * As a summary:
- * - `rxTail` never goes past `rxHead`;
- * - When `rxHead` and `rxTail` are equal, FIFO is empty;
- * - When next `rxHead` value equals `rxTail`, FIFO is full;
- * - `rxTail` refers to the last pending RX payload to process;
- * - `rxHead` refers to the last available buffer where payload must be written.
- **/
-
-
-/**
- * Count the free remaining descriptors in our RX FIFO.
- **/
-
-size_t Radio::countFreeRxDesc(void) {
-    size_t count = 0;
-
-    /* Check if we still have a free slot. */
-    uint32_t primask = enterCritical();
-    if (this->rxHead < this->rxTail) {
-        count = (this->rxHead + MAX_RX_DESCRIPTORS) - this->rxTail - 1;
-    } else if (this->rxHead > this->rxTail) {
-        count = this->rxHead - this->rxTail;
-    }
-    exitCritical(primask);
-    
-    /* Return result. */
-    return count;
-}
-
-
-/**
- * "Allocate" a new RX descriptor by moving our FIFO's head forward
- * (if not full) and returning a pointer to the new head's descriptor.
- **/
-
-radio_desc_t *Radio::allocRxDesc(void) {
-    radio_desc_t *p_slot = NULL;
-    unsigned int new_head = (this->rxHead + 1) % MAX_RX_DESCRIPTORS;
-
-    uint32_t primask = enterCritical();
-    if (new_head != this->rxTail) {
-        /* Move head one slot ahead, return NULL if full. */
-        this->rxHead = new_head;
-        /* Return current slot (head). */
-        p_slot = &this->rxDescPool[this->rxHead];
-    }
-    exitCritical(primask);
-
-    /* Mark descriptor as brand new. */
-    p_slot->state = DESC_PENDING;
-
-    /* Return allocated slot. */
-    return p_slot;
-}
-
-
-/**
- * Return the last item in our RX FIFO, leaves FIFO's tail
- * untouched.
- **/
-
-radio_desc_t *Radio::lastRxDesc(void) {
-    radio_desc_t *p_slot = NULL;
-
-    /* No more descriptors in FIFO. */
-    if (this->rxTail == this->rxHead)
-        return NULL;
-
-    /* Return the oldest descriptor in FIFO. */
-    uint32_t primask = enterCritical();
-    p_slot = &this->rxDescPool[this->rxTail];
-    exitCritical(primask);
-
-    return p_slot;
-}
-
-/**
- * Advance our RX FIFO's tail ("free" the last descriptor
- * of the FIFO after it has been processed).
- **/
-
-void Radio::freeLastRxDesc(void) {
-    uint32_t primask = enterCritical();
-    if (this->rxTail != this->rxHead) {
-        this->rxTail = (this->rxTail + 1) % MAX_RX_DESCRIPTORS;
-    }
-    exitCritical(primask);
-}
-
-/**
- * Determine if we need to send our pending TX buffer.
- **/
-
-bool Radio::mustSwitchToTx(void) {
-    /** 
-     * These conditions must be met to allow the Radio to go into TX:
-     * - Filter is set to TxOnly and we received a matching PDU and we have a pending TX buffer
-     * - Filter is set to RxTx and we received a matching PDU and we have a pending TX buffer
-     **/
-    if (this->filterMode == FilterMode::TxOnly || this->filterMode == FilterMode::RxTx) {
-        return (this->addrMatch && this->pendingTx);
-    } else {
-        return false;
-    }
-}
-
-
-/**
- * Device match event handler.
- *
- * This event handler determine based on the current filter mode and auto TX feature
- * if Radio needs to transmit a pending TX buffer once the current payload received.
- * 
- * Deciding before the complete reception of the payload saves time and makes the
- * END event handler faster.
- **/
-
-void Radio::onDevMatchEvt() {
-    this->addrMatch = true;
-
-    /* Must report PDU on address match by default. */
-    this->reportPdu = true;
-
-    /* Should we switch to TX right after RX? */
-    switch (this->filterMode) {
-        case FilterMode::RxTx:
-        case FilterMode::TxOnly:
-            this->switchToTx = (this->pendingTx && this->isAutoTXafterRXenabled());
-            break;
-
-        default:
-            this->switchToTx = false;
-            break;
-    }
-}
-
-
-/**
- * Device miss event handler.
- *
- * This handler is called when filtering is enabled and current payload does not
- * match. Decision to switch the radio in TX mode once the current payload received
- * is solely based on the current filtering mode, auto TX feature and if a pending
- * TX buffer is present.
- *
- * The same conditions applied when the radio was first configured and on device match
- * through PPI, so we definitely need to set a TX buffer if TX is already planned.
- **/
-
-void Radio::onDevMissEvt() {
-    this->addrMatch = false;
-
-    /* Only report PDU if not in strict RX filtering (RxOnly, RxTx). */
-    switch (this->filterMode) {
-        case FilterMode::RxTx:
-        case FilterMode::RxOnly:
-            this->reportPdu = false;
-            break;
-
-        default:
-            this->reportPdu = true;
-            break;
-    }
-
-    switch (this->filterMode) {
-        /* In RxTx or TxOnly mode, TX happens only if address matches. */
-        case FilterMode::RxTx:
-        case FilterMode::TxOnly:
-            this->switchToTx = false;
-            break;
-
-        /* In other modes, it depends on autoTXafterRXenabled and pendingTx. */
-        default:
-            this->switchToTx = (this->isAutoTXafterRXenabled() && this->pendingTx);
-            break;
-    }
-}
-
-
-/**
- * Energy detection event handler.
- **/
-
-void Radio::onEnergyDetectionEvt() {
-    uint8_t sample = NRF_RADIO->EDSAMPLE;
-    NRF_TIMER4->TASKS_CAPTURE[5] = 1UL;
-    uint32_t now = NRF_TIMER4->CC[5];
-
-    /* Send ED sample to controller. */
-    if (this->controller != NULL) {
-        this->controller->onEnergyDetection(now, sample);
-    }
-}
-
-
-/**
- * RSSI event handler.
- *
- * Updates the current RX descriptor's RSSI.
- **/
-
-void Radio::onRssiEvt() {
-    /* Set current RX descriptor RSSI. */
-    if (this->rxDesc != NULL) {
-        this->rxDesc->rssi = NRF_RADIO->RSSISAMPLE;
-    }
-}
-
-
-/**
- * END event handler.
- *
- * This is the main and more complex event handler that processes
- * incoming payloads and automatically configures the radio for the
- * next event (TX or RX).
- *
- * It is also in charge to notify the controller that a payload has
- * been received, taking advantage of the radio' shorts that make it
- * automatically switch from one mode to another, as well as automatically
- * handle the next TX or RX event. This gives us a few microseconds to
- * forward the received payload to the controller before a new payload
- * is received and this IRQ triggered again.
- *
- * This event handler is *very sensitive* to timing, be careful when
- * modifying it.
- **/
-
-void Radio::onPacketEvt() {
-    /* Retrieve the current timestamp. */
-    NRF_TIMER4->TASKS_CAPTURE[5] = 1UL;
-    uint32_t now = NRF_TIMER4->CC[5];
-
-    /* Process the received payload. */
-    if (this->getMode() == MODE_NORMAL) {
-        switch (this->getState()) {
-            case RX:
-                {
-                    radio_desc_t *p_pkt = Radio::instance->rxDesc;
-                    if (this->switchToTx) {
-
-                        /* RXEN/TXEN routing for THIS reception was already
-                         * decided in hardware by PPI the instant DEVMATCH
-                         * fired (see armAddressMatchTX()) - nothing to do for
-                         * SHORTS here. Safe to write PACKETPTR here though:
-                         * this reception is fully complete (we're in the END
-                         * handler), so no DMA transfer is in flight anymore. */
-                        NRF_RADIO->PACKETPTR = (uint32_t)(this->txBuffer);
-
-                        /* Update RX descriptor. If we run out of descriptors, keep the
-                         * one we have and drop this frame (skip it below) instead of
-                         * both freeing it and leaving it as the active rxDesc/PACKETPTR
-                         * target, which would let it be handed out again while still
-                         * being written to by the radio.
-                         *
-                         * No critical section needed here: popFreeDesc() locks itself,
-                         * and rxDesc is only ever touched from this handler or from
-                         * enable()/fastFrequencyChange() which disable RADIO_IRQn first. */
-                        radio_desc_t *p_next = allocRxDesc();
-                        if (p_next != NULL) {
-                            this->rxDesc = p_next;
-                        } else {
-                            p_pkt = NULL;
-                        }
-
-                        setState(TX);
-                        this->switchToTx = false;
-
-                        /* Switch to RX state, let hardware send the current TX buffer. */
-                        bsp_board_led_on(0);
-
-                    } else {
-                        /* Give radio another RX descriptor to write into. If the pool
-                         * is exhausted, keep using the current one (PACKETPTR/rxDesc
-                         * stay untouched) and drop this frame below instead of freeing
-                         * it, to avoid it being both "free" and the live DMA target.
-                         *
-                         * No critical section needed here: see the comment above. */
-                        radio_desc_t *p_next = allocRxDesc();
-                        if (p_next != NULL) {
-                            NRF_RADIO->PACKETPTR = (uint32_t)(p_next->payload);
-                            this->rxDesc = p_next;
-                        } else {
-                            p_pkt = NULL;
-                        }
-
-                        /* Re-evaluate whether the *next* reception should be
-                         * allowed to auto-TX on a match: txBuffer may have been
-                         * populated (or emptied) since this was last decided.
-                         * Safe here for the same reason as above - no transfer
-                         * is active yet for the reception this arms. */
-                        armAddressMatchTX();
-                    }
-
-                    /* From now, if the radio starts receiving a new packet it will be
-                     * written into the new descriptor's buffer.
-                     */
-                  
-                    /* If filter is enabled, we must only send packets that match
-                     * the specified address.
-                     *
-                     * p_pkt (the descriptor the rejected packet landed in) must be
-                     * returned to the free list here before bailing out: by this
-                     * point the hardware has already been handed a fresh descriptor
-                     * for the next reception (above), so p_pkt is not referenced
-                     * anywhere else and this is its only chance to be freed.
-                     * Without this, every rejected packet leaks one descriptor
-                     * permanently - with filtering typically enabled while waiting
-                     * for one specific device's advertisement amid otherwise-busy
-                     * RF traffic, this exhausts the entire 30-descriptor pool within
-                     * seconds. */
-                    
-
-                    /* Drop RX PDU if no need to report. */
-                    if (!this->reportPdu) {
-                        if (p_pkt != NULL) {
-                            /* Free last RX descriptor in our FIFO. */
-                            freeLastRxDesc();
-
-                            /* Reset reportPdu for next RX event. */
-                            this->reportPdu = true;
-                        }
-                        return;
-                    }
-
-                    /* Save RSSI, CRC info and save packet into RX queue. */
-                    if (p_pkt != NULL) {
-                        if (this->rssi) {
-                            p_pkt->rssi = NRF_RADIO->RSSISAMPLE;
-                        }
-
-                        if (this->crc == HARDWARE_CRC) {
-                            p_pkt->crc.validity = (NRF_RADIO->CRCSTATUS == 1)?VALID_CRC:INVALID_CRC;
-                            p_pkt->crc.value = NRF_RADIO->RXCRC;
-                        }
-
-                        /* Process RX packet. Widened to avoid an 8-bit wraparound: a
-                         * sender-declared length near 254-255 would otherwise make
-                         * "2+length" wrap back to a tiny value, sail past the sanity
-                         * check below, and get reported as if that few bytes were
-                         * genuinely captured (they weren't - DMA only wrote the
-                         * hardware's configured MAXLEN). */
-                        uint16_t bufferSize = 0;
-                        if (this->phy == DOT15D4_NATIVE)  {
-                            bufferSize = 128;
-                        }
-                        else {
-                            if (this->header.s0 != 0) {
-                                bufferSize += 1;
-                            }
-                            if (this->header.s1 != 0) {
-                                bufferSize += 1;
-                            }
-                            if (this->header.length != 0) {
-                                bufferSize += 1+(this->header.s0 == 0 ? p_pkt->payload[0] : p_pkt->payload[1]);
-                            }
-                            else {
-                                bufferSize += this->payloadLength;
-                            }
-                        }
-
-                        /* Update current timestamp. */
-                        if (this->phy == DOT15D4_NATIVE) {
-                                this->currentTimestamp = now - ((bufferSize + 5) * 8 * 4) - 100;
-                        }
-                        else {
-                            this->currentTimestamp = now - (this->preamble.size + bufferSize)  * 4 * (this->phy == BLE_2MBITS || this->phy == ESB_2MBITS ? 1 : 2) - 100;
-                        }
-
-                        /* Save packet timestamp in descriptor. */
-                        p_pkt->timestamp = this->currentTimestamp;
-
-                        /* Process received frame (payload) and add to RX queue. */
-                        if (bufferSize <= 2 + this->payloadLength) {
-                            p_pkt->size = bufferSize;
-                        } else {
-                            p_pkt->size = 0;
-                        }
-
-                        /* Mark descriptor has ready. */
-                        p_pkt->state = DESC_READY;
-
-                        /* Notify the controller we received a packet. */
-                        if (this->controller != NULL) {
-                            /* Forward received frame to controller. */
-                            this->controller->onReceive(p_pkt->timestamp, p_pkt->size, p_pkt->payload, p_pkt->crc, p_pkt->rssi);
-                        }
-
-                        /* Free descriptor once the controller has processed it. */
-                        freeLastRxDesc();
-                    } else {
-                        bsp_board_led_on(0);
-                    }
-                }
-                break;
-
-            /* TX buffer sent, we must switch PACKETPTR to rxDesc. */
-            case TX:
-                {
-                    NRF_RADIO->PACKETPTR = (uint32_t)(this->rxDesc->payload);
-
-                    /* Pending TX is no more pending (sent). */
-                    this->pendingTx = false;
-
-                    /* Re-arm PPI for RX-only. */
-                    armAddressMatchTX();
-                    this->addrMatch = false;
-                    
-                    /* Next step: process received frame. */
-                    setState(RX);
-
-                    /* Notify controller packet has successfully been sent. */
-                    if (this->controller != NULL) {
-                        this->controller->onSent(now);
-                    }
-
-                    bsp_board_led_off(0);
-                }
-                break;
-
-            default:
-                /* Nothing to do. */
-                break;
-        }
-    } else if (this->mode == MODE_JAMMER) {
-        if (this->state == JAM_RX) {
-            NRF_RADIO->PACKETPTR = (uint32_t)jamBuffer;
-            NRF_RADIO->SHORTS = RADIO_SHORTS_READY_START_Msk | RADIO_SHORTS_END_DISABLE_Msk | RADIO_SHORTS_DISABLED_RXEN_Msk | RADIO_SHORTS_ADDRESS_BCSTART_Msk;
-            setState(JAM_TX);
-        }
-        else if (this->state == JAM_TX) {
-            NRF_RADIO->PACKETPTR = (uint32_t)this->rxBuffer;
-            if (this->jammingInterval == 0) {
-                    NRF_RADIO->SHORTS = RADIO_SHORTS_READY_START_Msk | RADIO_SHORTS_END_DISABLE_Msk | RADIO_SHORTS_DISABLED_TXEN_Msk | RADIO_SHORTS_ADDRESS_BCSTART_Msk;
-                    setState(JAM_RX);
-                    if (this->controller != NULL) {
-                        this->controller->onJam(now);
-                    }
-            }
-            else {
-                NRF_RADIO->SHORTS = 0;
-                nrf_delay_us(jammingInterval);
-                if (this->controller != NULL) {
-                    this->controller->onJam(now);
-                }
-                reload();
-            }
-        }
-    }
-}
-

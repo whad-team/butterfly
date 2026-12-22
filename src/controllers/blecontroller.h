@@ -121,8 +121,7 @@ typedef struct BLEPayload {
 	size_t size;
 	bool responseReceived;
 	uint16_t lastTransmitInstant;
-	volatile bool transmitted;
-    volatile bool loaded;
+	bool transmitted;
 } BLEPayload;
 
 typedef struct CandidateAccessAddresses {
@@ -308,10 +307,9 @@ class BLEController : public Controller {
 		AdvertisingData advertisingData;
 		EncryptionData encryptionData;
 
-        /* Pending TX PDU tracking. */
-        uint8_t *pending_txpdu;
-        size_t pending_txpdu_length;
-        bool centralRetransmission;
+        /* Advertising PDU. */
+        uint8_t *adv_ind;
+        size_t adv_ind_size;
 
 	public:
 		static int channelToFrequency(int channel);
@@ -414,7 +412,7 @@ class BLEController : public Controller {
 
 		void setAdvertisementsTransmitIndicator(bool advertisementsTransmitIndicator);
 		void setEmptyTransmitIndicator(bool emptyTransmitIndicator);
-		void setFilter(bool hardwareFilter, uint8_t a,uint8_t b,uint8_t c,uint8_t d,uint8_t e,uint8_t f, FilterMode mode);
+		void setFilter(bool hardwareFilter, uint8_t a,uint8_t b,uint8_t c,uint8_t d,uint8_t e,uint8_t f);
 
 		// Attack related methods
 		void setAttackPayload(uint8_t *payload, size_t size);
@@ -478,7 +476,6 @@ class BLEController : public Controller {
 		void disconnect();
 
 		bool sendFirstConnectionPacket();
-		bool prepareSlaveConnection();
 		void initializeConnection();
 
 		// Packets processing methods

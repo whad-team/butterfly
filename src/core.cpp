@@ -995,8 +995,7 @@ void Core::processBLEInputMessage(whad::ble::BleMsg bleMsg) {
                                             bd_addr[3],
                                             bd_addr[2],
                                             bd_addr[1],
-                                            bd_addr[0],
-                                            FilterMode::RxOnly
+                                            bd_addr[0]
             );
             this->bleController->setFollowMode(false);
             this->bleController->sniff();
@@ -1029,8 +1028,7 @@ void Core::processBLEInputMessage(whad::ble::BleMsg bleMsg) {
                 bd_address[3],
                 bd_address[2],
                 bd_address[1],
-                bd_address[0],
-                FilterMode::RxOnly
+                bd_address[0]
             );
             this->bleController->setFollowMode(true);
             this->bleController->sniff();
