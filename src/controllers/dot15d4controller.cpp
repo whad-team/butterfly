@@ -476,6 +476,7 @@ void Dot15d4Controller::sendNow() {
 		Dot15d4Controller::channelToFrequency(this->channel),
 		0x00
 	);
+	nrf_delay_us((this->txTmpBufferSize + 4 + 2) * 32);
 }
 
 bool Dot15d4Controller::frequencyHop() {

@@ -3119,6 +3119,74 @@ void BLEController::onReceive(uint32_t timestamp, uint8_t size, uint8_t *buffer,
 		this->hopIncrementRecoveryProcessing(timestamp, size, buffer ,crcValue, rssi);
 	}
 	else if (crcValue.validity == VALID_CRC) {
+<<<<<<< HEAD
+=======
+        /* Consider this packet as a new one. */ 
+        this->centralRetransmission = false;
+
+        /* 
+         * When simulating a peripheral, we need to quickly handle PDU fetch and retransmission
+         * so that if the processing code takes too much time, we set the TX buffer with at least
+         * an empty PDU or a pending PDU, depending on the current state.
+         *
+         * We do this because radio has TX-after-RX state enabled, meaning it waits about 150us
+         * before sending the content of its TX buffer.
+         *
+         * slaveRoleCallback was originally used for this, but since it is used when performing
+         * MitM attacks, we thought it was smarter to do our own implementation to avoid any regression
+         * or other issues that may have appeared due to unexpected behavior.
+         */
+        if (this->controllerState == SIMULATING_SLAVE) {
+            uint8_t central_sn = (buffer[0] >> 3) & 1;
+            uint8_t central_nesn = (buffer[0] >> 2) & 1;
+
+            /* Determine if current packet has been retransmitted by central. */
+            this->centralRetransmission = (central_sn != this->simulatedSlaveSequenceNumbers.nesn);
+
+            /* If central's SN equals our NESN, we flip our NESN (central accept new data). */
+            if (central_sn == this->simulatedSlaveSequenceNumbers.nesn) {
+                this->simulatedSlaveSequenceNumbers.nesn = (this->simulatedSlaveSequenceNumbers.nesn + 1) % 2;
+            }
+
+            /* If central's NESN is different from our SN, our previous PDU has been successfully received. */
+            if (central_nesn != this->simulatedSlaveSequenceNumbers.sn) {
+                /* Update our current sequence number for the next transmission. */
+                this->simulatedSlaveSequenceNumbers.sn = (this->simulatedSlaveSequenceNumbers.sn + 1) % 2;
+
+                /* Mark current slave payload as transmitted. */
+                if (this->slavePayload.loaded) {
+                    this->slavePayload.transmitted = true;
+                    this->slavePayload.loaded = false;
+                }
+
+                /* If a PDU is pending, load it into the TX buffer and mark it loaded. */
+                if (!this->slavePayload.transmitted && !this->slavePayload.loaded) {
+                    /* Update SN/NESN fields in PDU header. */
+                    this->slavePayload.payload[0] = (this->slavePayload.payload[0] & 0xF3) | (this->simulatedSlaveSequenceNumbers.nesn << 2) | (this->simulatedSlaveSequenceNumbers.sn << 3);
+
+                    /* Writes PDU in radio's TX buffer. */
+                    this->radio->updateTXBuffer(this->slavePayload.payload, this->slavePayload.size);
+
+                    /* Mark current slave payload as loaded. */
+                    this->slavePayload.loaded = true;
+                } else {
+                    /* No pending PDU, build and send an empty payload. */
+                    uint8_t empty_pdu[2];
+                    empty_pdu[0] = 0x01 | (this->simulatedSlaveSequenceNumbers.nesn << 2) | (this->simulatedSlaveSequenceNumbers.sn << 3);
+                    empty_pdu[1] = 0x00;
+                    this->radio->updateTXBuffer(empty_pdu, 2);
+                }
+
+            } else {
+                /* Refresh NESN for retransmission (patching Radio's TX Buffer). */
+                uint8_t header = this->radio->txBuffer[0];
+                header = (header & ~0x04) | (this->simulatedSlaveSequenceNumbers.nesn << 2);
+                this->radio->txBuffer[0] = header;
+            }
+        }
+
+        /* Process incoming packet. */
+>>>>>>> release/v3-fixed
 		BLEPacket *pkt = new BLEPacket(this->accessAddress,buffer, size,timestamp, relativeTimestamp, 0, this->channel,rssi, crcValue, this->getPhy());
 		if (pkt->isAdvertisement()) {
 			// If the packet is an advertisement, call onAdvertisementPacket method
