@@ -3119,8 +3119,6 @@ void BLEController::onReceive(uint32_t timestamp, uint8_t size, uint8_t *buffer,
 		this->hopIncrementRecoveryProcessing(timestamp, size, buffer ,crcValue, rssi);
 	}
 	else if (crcValue.validity == VALID_CRC) {
-<<<<<<< HEAD
-=======
         /* Consider this packet as a new one. */ 
         this->centralRetransmission = false;
 
@@ -3186,7 +3184,6 @@ void BLEController::onReceive(uint32_t timestamp, uint8_t size, uint8_t *buffer,
         }
 
         /* Process incoming packet. */
->>>>>>> release/v3-fixed
 		BLEPacket *pkt = new BLEPacket(this->accessAddress,buffer, size,timestamp, relativeTimestamp, 0, this->channel,rssi, crcValue, this->getPhy());
 		if (pkt->isAdvertisement()) {
 			// If the packet is an advertisement, call onAdvertisementPacket method
