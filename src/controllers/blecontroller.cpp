@@ -75,8 +75,17 @@ BLEController::BLEController(Radio *radio) : Controller(radio) {
     this->csa = CSA1;
     this->csa2_chan_id = 0;
 
-	// Configure arbitrary BD address for now
-	uint8_t oaddr[] = {0x11,	0x22, 0x33, 0x44,	0x55, 0x66};
+	/*
+	 * Default advertising address.
+	 *
+	 * The previous default (11:22:33:44:55:66 with the random bit) was a
+	 * non-resolvable private address. Bluetooth Core forbids non-resolvable
+	 * addresses in ADV_IND/ADV_NONCONN_IND (only resolvable and static random
+	 * addresses are allowed), so scanners silently drop every PDU we send while
+	 * the firmware still reports success. Use a valid static random address
+	 * (top two bits of the most significant byte set to 0b11) instead.
+	 */
+	uint8_t oaddr[] = {0xC0, 0xDE, 0x52, 0x84, 0x00, 0x01};
 	this->setOwnAddress(oaddr, true);
 
     /* No advertising PDU. */
@@ -222,6 +231,14 @@ void BLEController::setOwnAddress(uint8_t *address, bool random) {
 	this->own.bytes[3] = address[2];
 	this->own.bytes[4] = address[1];
 	this->own.bytes[5] = address[0];
+
+	/*
+	 * Advertising PDUs must not carry a non-resolvable private address
+	 * (top two bits of the MSB equal to 0b00); scanners drop those silently.
+	 * Force the two MSBs to 0b11 so we advertise with a static random
+	 * address, which is valid for ADV_IND/ADV_NONCONN_IND.
+	 */
+	this->own.bytes[5] |= 0xC0;
 	this->ownRandom = random;
 }
 
