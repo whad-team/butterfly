@@ -104,8 +104,12 @@ void BLEPacket::forgeAdvInd(uint8_t **payload,size_t *size, uint8_t *advertiser,
 	*payload = (uint8_t *)malloc(sizeof(uint8_t)*(*size));
 	// Header
 
-	// RxAdd | TxAdd | ChSel | PDU_type = 0
-	(*payload)[0] = 0x00 | ((advertiserRandom) << 6) | ((advertiserRandom) << 7);
+	/*
+	 * PDU type ADV_IND (0x00), ChSel = 1 (LE channel selection algorithm #2
+	 * supported), TxAdd = advertising address type, RxAdd = 0 (unused for
+	 * undirected advertising, must not mirror TxAdd).
+	 */
+	(*payload)[0] = 0x00 | ((advertiserRandom) ? 0x40 : 0x00) | 0x20;
 	// Length
 	(*payload)[1] = 6+dataSize;
 	memcpy(&((*payload)[2]), advertiser, 6);
