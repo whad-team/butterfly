@@ -585,6 +585,62 @@ void Core::processBLEInputMessage(whad::ble::BleMsg bleMsg) {
         }
         break;
 
+        /*
+         * AdvMode is the legacy "broadcaster" command. It was never handled by
+         * ButteRFly, so WHAD clients calling it got a generic Error. We implement
+         * it on top of the peripheral advertising engine: the PDU is built as
+         * ADV_IND (or ADV_NONCONN_IND when the requested type is not connectable)
+         * and the controller runs the usual advertising state machine, so the
+         * same channel hopping and interval handling applies.
+         */
+        case whad::ble::AdvModeMsg:
+        {
+            whad::ble::AdvMode query(bleMsg);
+
+            /* Make sure we have at least some data to advertise. */
+            if (query.getAdvDataLength() == 0)
+            {
+                response = new whad::generic::ParameterError();
+            }
+            else
+            {
+                bool connectable = true;
+
+                /* Only ADV_IND and ADV_NONCONN_IND make sense for a broadcaster. */
+                switch (query.getAdvType())
+                {
+                    case whad::ble::AdvInd:
+                        connectable = true;
+                        break;
+                    case whad::ble::AdvNonConnInd:
+                        connectable = false;
+                        break;
+                    default:
+                        /* Unsupported advertising type for this command. */
+                        connectable = false;
+                        break;
+                }
+
+                /* Advertising interval is expressed in units of 0.625 ms. */
+                uint32_t interval = query.getIntervalMin();
+                if (interval < 0x20)
+                {
+                    interval = 0x20;
+                }
+
+                this->bleController->advertise(
+                    query.getAdvData(), query.getAdvDataLength(),
+                    query.getScanRsp(), query.getScanRspLength(),
+                    connectable,
+                    interval);
+
+                this->bleController->start();
+
+                response = new whad::generic::Success();
+            }
+        }
+        break;
+
         case whad::ble::PeriphModeMsg:
         {
             whad::ble::PeripheralMode query(bleMsg);
