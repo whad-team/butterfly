@@ -1,10 +1,88 @@
 #include "serial.h"
 #include "bsp.h"
 #include <whad.h>
+#include "nrf_power.h"
+#include "nrf_gpio.h"
 
 uint8_t tmp_buf[64];
 
 SerialComm* SerialComm::instance = NULL;
+
+/*
+ * Magic values used by the Nordic Secure DFU bootloader to decide, on reset,
+ * whether it must stay in DFU mode. These mirror BOOTLOADER_DFU_GPREGRET and
+ * BOOTLOADER_DFU_START from the nRF5 SDK (components/libraries/bootloader/
+ * nrf_bootloader_info.h); they are repeated here so the application does not
+ * need to pull in the bootloader include tree.
+ */
+#define DFU_GPREGRET_MASK       (0xF8)
+#define DFU_GPREGRET_MAGIC      (0xB0)
+#define DFU_START_BIT_MASK      (0x01)
+#define DFU_START_MAGIC_MASK    (DFU_GPREGRET_MASK | DFU_START_BIT_MASK)
+#define DFU_START_MAGIC         (DFU_GPREGRET_MAGIC | DFU_START_BIT_MASK)
+
+/*
+ * Detect a "touch 1200" request: the host opens the CDC port at 1200 bps.
+ * This is the established way to ask an application to reboot into its
+ * bootloader without a physical button.
+ */
+static bool isDfuTouchRequested(void)
+{
+    /*
+     * Read the line coding the host configured in SET_LINE_CODING. The SDK
+     * stores it in the class context (app_usbd_cdc_acm_ctx_t::line_coding),
+     * not in the request buffer, so read it from there.
+     */
+    app_usbd_cdc_line_coding_t const *pLine = &m_app_cdc_acm.specific.p_data->ctx.line_coding;
+
+    /* dwDTERate is stored little-endian as a 4-byte array. */
+    uint32_t baudRate = (uint32_t)pLine->dwDTERate[0] |
+                        ((uint32_t)pLine->dwDTERate[1] << 8) |
+                        ((uint32_t)pLine->dwDTERate[2] << 16) |
+                        ((uint32_t)pLine->dwDTERate[3] << 24);
+
+    return (baudRate == 1200);
+}
+
+/*
+ * Arm the Nordic Secure DFU bootloader and reset the device.
+ *
+ * Two mechanisms are used together, because we cannot know how the factory
+ * bootloader on a clone dongle was configured:
+ *
+ *  1. GPREGRET magic (BOOTLOADER_DFU_START) for bootloaders built with
+ *     NRF_BL_DFU_ENTER_METHOD_GPREGRET.
+ *  2. Pin reset via the GPIO wired to the RESET pin (P0.19 on PCA10059). This
+ *     is the mechanism the nRF5 SDK DFU Trigger Library uses, and it is what
+ *     nRF Connect Programmer relies on.
+ *
+ * Either one makes the dongle stay in DFU mode without a physical button.
+ */
+static void enterBootloader(void)
+{
+    /* Stop the radio before we leave the application. */
+    Radio::instance->disable();
+
+    /* Arm the GPREGRET magic used by GPREGRET-based bootloaders. */
+    nrf_power_gpregret_set(
+        (nrf_power_gpregret_get() & ~DFU_START_MAGIC_MASK) | DFU_START_MAGIC);
+
+    /*
+     * Pull the self-pinreset GPIO low. On PCA10059 this pin is wired to the
+     * RESET line, so the core resets immediately and the bootloader sees a
+     * pin reset, which puts it into DFU mode.
+     */
+    nrf_gpio_cfg_output(BSP_SELF_PINRESET_PIN);
+    nrf_gpio_pin_clear(BSP_SELF_PINRESET_PIN);
+
+    /* Give the reset a moment to happen, then reset explicitly as fallback. */
+    for (volatile uint32_t i = 0; i < 1000000; i++) {}
+
+    NVIC_SystemReset();
+
+    /* Not reached. */
+    while (true) {}
+}
 
 void SerialComm::cdcAcmHandler(app_usbd_class_inst_t const * p_inst, app_usbd_cdc_acm_user_event_t event) {
 
@@ -12,6 +90,10 @@ void SerialComm::cdcAcmHandler(app_usbd_class_inst_t const * p_inst, app_usbd_cd
 	{
 		case APP_USBD_CDC_ACM_USER_EVT_PORT_OPEN:
 		{
+            /* Remember that the host has the port open; the DFU touch check
+             * runs from process() because the line coding arrives later. */
+            SerialComm::instance->portOpen = true;
+
             /*
                 Start a read operation, if it succeeds then we will catch data in the
                 APP_USBD_CDC_ACM_USER_EVT_RX_DONE event.
@@ -30,6 +112,7 @@ void SerialComm::cdcAcmHandler(app_usbd_class_inst_t const * p_inst, app_usbd_cd
   	    break;
 
 		case APP_USBD_CDC_ACM_USER_EVT_PORT_CLOSE:
+			SerialComm::instance->portOpen = false;
 			NVIC_SystemReset();
 			break;
 
@@ -129,6 +212,7 @@ SerialComm::SerialComm(void) {
     this->txState.done = true;
     this->currentByte = 0x00;
     this->txInProgress = false;
+    this->portOpen = false;
     this->init();
 }
 
@@ -184,6 +268,19 @@ bool SerialComm::send(uint8_t *buffer, size_t size) {
 
 void SerialComm::process() {
     ret_code_t ret;
+
+    /*
+     * Touchless DFU entry.
+     *
+     * The host signals "reboot into the bootloader" by opening the serial port
+     * at 1200 baud. The CDC line coding is only available once the host has
+     * issued SET_LINE_CODING, which happens after PORT_OPEN, so the check has
+     * to run from the main loop instead of the open event.
+     */
+    if (this->portOpen && isDfuTouchRequested())
+    {
+        enterBootloader();
+    }
 
     /* Read awaiting data. */
     if (!this->txInProgress)
