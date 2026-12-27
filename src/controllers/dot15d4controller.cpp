@@ -448,7 +448,7 @@ void Dot15d4Controller::checkAndExecuteTx(uint64_t current_slot) {
 			}
 			else {
 				this->sendTimer->setCallback((ControllerCallback)&Dot15d4Controller::sendNow, this);
-				this->sendTimer->update(offset+TsTxOffset);
+				this->sendTimer->update(offset); // TsTxOffset handled from Host
 				this->sendTimer->start();
 			}
 			//this->send(this->txQueue[i].buffer, this->txQueue[i].buffer_size, false);
@@ -470,6 +470,7 @@ void Dot15d4Controller::checkAndExecuteTx(uint64_t current_slot) {
 }
 
 void Dot15d4Controller::sendNow() {
+	bsp_board_led_invert(0);
 	this->radio->send(
 		this->txTmpBuffer, 
 		this->txTmpBufferSize, 
