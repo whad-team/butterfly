@@ -1,10 +1,47 @@
 #include "serial.h"
 #include "bsp.h"
+#include "nrf_delay.h"
+#include "nrf_gpio.h"
 #include <whad.h>
 
 uint8_t tmp_buf[64];
 
 SerialComm* SerialComm::instance = NULL;
+
+/*
+ * Opening and closing the serial port at 1200 baud restarts the dongle into its
+ * bootloader, so that it can be updated without a reset button.
+ *
+ * - The bootloader from Adafruit looks for a value in GPREGRET.
+ * - The one Nordic ships on the PCA10059 starts after a pin reset. The board
+ *   connects P0.19 to the reset pin for this, Nordic's own DFU trigger library
+ *   uses it as well. Some builds of the bootloader also accept a value in
+ *   GPREGRET.
+ */
+#define BOOTLOADER_TOUCH_BAUDRATE   1200
+#define BOOTLOADER_ADAFRUIT_ADDRESS 0xF4000
+#define BOOTLOADER_ADAFRUIT_UF2     0x57
+#define BOOTLOADER_NORDIC_DFU       0xB1
+#define BOOTLOADER_NORDIC_RESET_PIN NRF_GPIO_PIN_MAP(0, 19)
+
+static void prepareBootloader() {
+	const uint8_t *rate = m_app_cdc_acm.specific.p_data->ctx.line_coding.dwDTERate;
+
+	if (uint32_decode(rate) != BOOTLOADER_TOUCH_BAUDRATE) {
+		return;
+	}
+
+	if (NRF_UICR->NRFFW[0] == BOOTLOADER_ADAFRUIT_ADDRESS) {
+		NRF_POWER->GPREGRET = BOOTLOADER_ADAFRUIT_UF2;
+	} else {
+		NRF_POWER->GPREGRET = BOOTLOADER_NORDIC_DFU;
+#ifdef BOARD_PCA10059
+		nrf_gpio_cfg_output(BOOTLOADER_NORDIC_RESET_PIN);
+		nrf_gpio_pin_clear(BOOTLOADER_NORDIC_RESET_PIN);
+		nrf_delay_ms(20);
+#endif
+	}
+}
 
 void SerialComm::cdcAcmHandler(app_usbd_class_inst_t const * p_inst, app_usbd_cdc_acm_user_event_t event) {
 
@@ -30,6 +67,7 @@ void SerialComm::cdcAcmHandler(app_usbd_class_inst_t const * p_inst, app_usbd_cd
   	    break;
 
 		case APP_USBD_CDC_ACM_USER_EVT_PORT_CLOSE:
+			prepareBootloader();
 			NVIC_SystemReset();
 			break;
 

@@ -17,6 +17,17 @@ that provides the following features:
 Follow [WHAD's documentation instructions](https://whad.readthedocs.io/en/stable/device/compat.html#makerdiary-nrf52840-mdk-usb-dongle) to install this firmware on a Makerdiary nRF52 MDK USB dongle
 or a Nordic's nRF52 dongle.
 
+## Update without a reset button
+
+Open and close the serial port of the dongle at 1200 baud, it then restarts into its bootloader:
+
+```
+python3 -c "import serial; serial.Serial('/dev/ttyACM0', 1200).close()"
+```
+
+This works with the UF2 bootloader from Adafruit, and with the bootloader from Nordic on boards that connect
+P0.19 to the reset pin, like Nordic's nRF52840 dongle (PCA10059).
+
 ## Reference
 
 ButteRFly has been initially released as a proof-of-concept by Romain Cayre in his presentation
