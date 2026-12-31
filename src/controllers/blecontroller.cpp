@@ -532,7 +532,8 @@ void BLEController::clearPhyUpdate(void) {
 }
 
 void BLEController::applyPhyUpdate(void) {
-	if (this->phyUpdate.type != PHY_UPDATE_NONE && this->connectionEventCount == this->phyUpdate.instant) {
+	if (this->phyUpdate.type != PHY_UPDATE_NONE &&
+	    (int16_t)(this->connectionEventCount - this->phyUpdate.instant) >= 0) {
         /* Update PHY. */
         switch (this->phyUpdate.c2p) {
             // BLE 1M
@@ -596,7 +597,8 @@ void BLEController::updateInjectedSequenceNumbers(uint8_t sn, uint8_t nesn) {
 }
 
 void BLEController::applyConnectionUpdate() {
-	if (this->connectionUpdate.type != UPDATE_TYPE_NONE && this->connectionEventCount == this->connectionUpdate.instant) {
+	if (this->connectionUpdate.type != UPDATE_TYPE_NONE &&
+	    (int16_t)(this->connectionEventCount - this->connectionUpdate.instant) >= 0) {
 		if (this->connectionUpdate.type == UPDATE_TYPE_CONNECTION_UPDATE_REQUEST) {
 			this->updateHopInterval(this->connectionUpdate.hopInterval);
 			this->setAnchorPoint(this->lastAnchorPoint);
@@ -1434,7 +1436,7 @@ void BLEController::setHardwareConfiguration(uint32_t accessAddress, uint32_t cr
 	this->radio->setCrcSize(3);
 	this->radio->setCrcInit(crcInit);
 	this->radio->setCrcPoly(0x100065B);
-	this->radio->setPayloadLength(40);
+	this->radio->setPayloadLength(251);
 	this->radio->setInterFrameSpacing(0);
 	this->radio->setExpandPayloadLength(0);
 	this->radio->setFrequency(BLEController::channelToFrequency(channel));
